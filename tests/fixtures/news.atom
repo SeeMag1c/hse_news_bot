@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Тест</title><id>urn:feed</id><updated>2026-12-01T09:00:00Z</updated>
+<entry><title>Atom новость</title><id>urn:entry:1</id><link href="https://example.com/atom"/>
+<updated>2026-12-01T12:00:00+03:00</updated><author><name>Автор</name></author><summary>Описание</summary></entry></feed>

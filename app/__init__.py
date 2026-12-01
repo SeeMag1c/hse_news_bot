@@ -1,0 +1,2 @@
+"""News collector service."""
+

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel><title>Тестовая лента</title><link>https://example.com/</link><description>Локальная фикстура</description>
+<item><title>Новость</title><link>https://example.com/a?utm_source=test</link><guid>article-1</guid>
+<description>Описание</description><content:encoded><![CDATA[<p>Полный текст</p>]]></content:encoded>
+<author>Редакция</author><pubDate>Tue, 01 Dec 2026 12:00:00 +0300</pubDate>
+<enclosure url="https://example.com/image.jpg" type="image/jpeg" length="42"/></item>
+<item><title>Без необязательных полей</title><link>/b</link></item>
+<item><description>Нет заголовка и ссылки</description></item></channel></rss>

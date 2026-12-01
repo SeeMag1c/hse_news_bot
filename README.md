@@ -1,1 +1,142 @@
-# hse_news_bot
+# HSE News Collector
+
+## News Collector: этап RSS/Atom
+
+После `python -m alembic upgrade head` задайте адреса источников в БД через существующий
+API управления источниками. Реальные RSS-адреса СМИ не включены и не проверялись.
+Новые источники имеют интервал 10 минут; `check_interval_minutes` задаёт индивидуальный
+интервал, `settings.request_delay_seconds` — минимальную задержку для origin.
+Запуск автономного процесса: `python -m app.scheduler.worker`.
+
+Сервисный вызов из асинхронного приложения:
+
+```python
+from app.database.session import SessionFactory
+from app.services.collector_service import CollectorService
+
+service = CollectorService(SessionFactory)
+# await service.collect_source(source_id)  # UUID активного источника
+results = await service.collect_all()
+```
+
+Сбор соблюдает robots.txt, не скачивает страницы статей и не вызывает ИИ.
+Если robots недоступен или запрещает URL, источник получает ошибку в collection_logs;
+остальные источники продолжают работу. Для интеграционных тестов используйте только
+изолированную БД через TEST_DATABASE_URL: тесты пересоздают её таблицы.
+
+Production-oriented asynchronous service for collecting, normalizing and storing news for a
+personal Telegram news aggregator. This repository covers collection only; message delivery and
+personalization are separate downstream modules.
+
+## Architecture
+
+The FastAPI process owns the REST API only. A separate `collector-worker` restores and reconciles
+per-source schedules from PostgreSQL, claims durable manual jobs, and runs adapters. All collectors
+implement `fetch()`, `parse()` and `collect()`; the collector registry is the extension point for a
+new source type.
+
+Collection pipeline:
+
+1. Acquire a PostgreSQL advisory lock derived from the source UUID.
+2. Fetch with timeouts, retries, a response-size limit, checked redirects and conditional headers.
+3. Parse RSS/Atom, mapped JSON API, or selector-driven HTML.
+4. Normalize, classify, and calculate a SHA-256 content hash.
+5. Insert with PostgreSQL `ON CONFLICT DO NOTHING`; database constraints keep repeats idempotent.
+6. Persist counters and sanitized failure information in `collection_logs`.
+
+HTML collection checks `robots.txt`, honors its crawl delay and supports a per-source delay. SSRF
+defenses reject URL credentials and all private, loopback, link-local, multicast, reserved or
+unspecified DNS results. Every redirect target is validated again.
+
+## Requirements
+
+- Docker Engine with Docker Compose v2 (recommended), or Python 3.12+ and PostgreSQL 14+
+- PostgreSQL is mandatory for integration tests and runtime; SQLite is not supported
+
+## Installation and configuration
+
+```bash
+cp .env.example .env
+```
+
+Change `POSTGRES_PASSWORD` and `API_KEY`. In production set `ENVIRONMENT=production`; startup then
+rejects an absent API key. Adapter secrets are never placed directly into source JSON. Use an
+environment reference such as `"value": "env:NEWS_SECRET_PROVIDER_KEY"` and provide the variable
+to both application containers.
+
+Common source settings:
+
+- API: `params`, `headers`, `auth`, `items_path`, `field_mapping`. Auth supports bearer and API-key
+  modes; secret values use `env:VARIABLE` references.
+- HTML: `item_selector`, `link_selector`, `title_selector`, `description_selector`,
+  `author_selector`, `date_selector`, `image_selector`, `extract_full_text`, and
+  `request_delay_seconds`.
+- RSS/Atom needs no adapter settings.
+
+## Run
+
+Build images, then run the migration once as a distinct deployment step. The API and worker do not
+migrate automatically, preventing several replicas from racing migrations.
+
+```bash
+docker compose build
+docker compose run --rm api alembic upgrade head
+docker compose up -d
+docker compose ps
+curl http://localhost:8000/health
+```
+
+After the initial migration, the requested command is sufficient:
+
+```bash
+docker compose up -d --build
+```
+
+OpenAPI is at `http://localhost:8000/docs`. Mutating source endpoints and manual collection require
+`X-API-Key`; read endpoints are available to internal consumers. Manual collection returns HTTP 202
+and an operation UUID immediately. Poll `/api/v1/collection-logs` for the outcome.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/sources \
+  -H 'Content-Type: application/json' -H "X-API-Key: $API_KEY" \
+  -d '{"name":"Example feed","url":"https://example.com/feed.xml","type":"rss","check_interval_minutes":30}'
+```
+
+Deleting a source is a soft delete: it disables collection while preserving articles and history.
+Re-enable it using `PATCH` with `{"is_active":true}`.
+
+## API
+
+- `GET|POST /api/v1/sources`
+- `GET|PATCH|DELETE /api/v1/sources/{id}`
+- `POST /api/v1/sources/{id}/collect`
+- `GET /api/v1/articles` and `GET /api/v1/articles/{id}`
+- `GET /api/v1/collection-logs`
+- `GET /health`
+
+Article listing accepts all specified source/category/language/status and date filters, plus
+`limit`, `offset`, `sort_by`, and `sort_order`. Default order is
+`collected_at DESC, id DESC`.
+
+## Development and tests
+
+```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[dev]'
+ruff check .
+pytest tests/unit
+```
+
+Integration tests require an isolated PostgreSQL database through `TEST_DATABASE_URL`. Parsing
+tests use fixed fixtures and never depend on live news sites.
+
+```bash
+TEST_DATABASE_URL=postgresql+asyncpg://news:password@localhost:5432/news_test pytest -m integration
+```
+
+## Operations
+
+Run one migration job per release before rolling replicas. Multiple workers are safe: queued rows
+use `FOR UPDATE SKIP LOCKED`, inserts are atomic, and advisory locks prevent concurrent collection
+of the same source. Logs omit headers and adapter settings so resolved credentials are not emitted.

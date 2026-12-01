@@ -1,0 +1,36 @@
+from functools import lru_cache
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: str = "development"
+    database_url: str = "postgresql+asyncpg://news:news@localhost:5432/news"
+    api_key: SecretStr | None = None
+    http_timeout_seconds: float = Field(default=20, gt=0)
+    http_max_connections: int = Field(default=20, ge=1)
+    http_max_redirects: int = Field(default=5, ge=0)
+    http_max_response_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    http_retries: int = Field(default=3, ge=0, le=10)
+    scheduler_sync_seconds: int = 30
+    manual_poll_seconds: int = 3
+    log_level: str = "INFO"
+    user_agent: str = "HseNewsCollector/1.0 (+https://example.invalid/bot)"
+    secret_env_prefix: str = Field(default="NEWS_SECRET_")
+
+    @field_validator("api_key")
+    @classmethod
+    def production_key(cls, value: SecretStr | None, info):
+        environment = info.data.get("environment", "development")
+        if environment == "production" and (value is None or not value.get_secret_value()):
+            raise ValueError("API_KEY is required in production")
+        return value
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
