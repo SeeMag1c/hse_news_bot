@@ -1,8 +1,12 @@
 # Структура базы данных
 
+Миграция `0005` добавляет `article_processing`: UUID id, уникальный article_id (FK CASCADE), state, attempts, next_attempt_at, lease_until, error_code, duplicate_of (FK SET NULL), created_at/updated_at. Очередь индексируется по состоянию и срокам; попытки неотрицательны. Готовность материала хранится в news_articles.status, результат — summary и news_categories; оригинальные публикации остаются в БД.
+
 Схема PostgreSQL описывается моделями SQLAlchemy в `app/database/models.py`. Миграции Alembic `0001`–`0003` создают текущую структуру. Первые две миграции содержат базовые таблицы сбора и основной слой хранения; `0003` задаёт для новых источников интервал опроса 10 минут. Все идентификаторы — UUID, кроме Telegram ID и идентификатора сообщения Telegram. Поля `DateTime(timezone=True)` хранят абсолютное время с часовым поясом; приложение использует UTC. `user_schedules.local_time` — намеренно локальное время суток, интерпретируемое в `timezone` расписания.
 
 ## Таблицы
+
+Миграция `0004` добавляет `ai_profiles`: task (PK), configuration_id (FK), encrypted_key (Fernet ciphertext), options (JSONB), и `ai_requests`: UUID, task (FK), модель, статус, длительность, prompt/completion/total_tokens и UTC-метки. Статистика не содержит тела запросов и ответов. API-ключ расшифровывается с мастер-ключом AI_MASTER_KEY вне БД.
 
 | Таблица | Назначение и основные поля |
 |---|---|

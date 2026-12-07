@@ -1,5 +1,23 @@
 # HSE News Collector
 
+## Централизованная обработка новостей
+
+Примените `python -m alembic upgrade head` и `python -m app.database.initialize`.
+Настройте AI-профили classification, summary и duplicates; worker выполняет NewsProcessor
+каждые 2 минуты по умолчанию. Управление выполняется через сервис
+`NewsProcessor(SessionFactory, AIClient(AIStore(SessionFactory)))`:
+`await processor.run_batch()`, `await processor.process(article_id)` и
+`await processor.retry(article_id)` для неуспешной обработки.
+
+Параметры находятся в JSONB-значении system_settings с ключом `news_processor`.
+Готовый результат имеет статус `processed`, summary, группу события и связи категорий.
+Ошибки остаются в article_processing с кодом и временем следующего повтора.
+Краткое содержание в текущей версии выбирается из исходных предложений: 2–4 предложения
+на русском, максимум 600 символов по умолчанию. Это позволяет отклонять добавленные факты.
+Очень короткий исходный текст не дополняется выдуманным содержимым и остаётся с ошибкой.
+Существующие промпты автоматически не перезаписываются: стандартные версии можно
+восстановить через `restore_prompts(session, restore=True)` с фиксацией транзакции.
+
 ## News Collector: этап RSS/Atom
 
 После `python -m alembic upgrade head` задайте адреса источников в БД через существующий

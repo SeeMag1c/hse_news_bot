@@ -20,7 +20,10 @@ class NewsNormalizer:
     def text(value: str | None, max_length: int | None = None) -> str | None:
         if not value:
             return None
-        clean = BeautifulSoup(value, "html.parser").get_text(" ")
+        soup = BeautifulSoup(value, "html.parser")
+        for node in soup(["script", "style", "noscript", "iframe", "nav", "footer"]):
+            node.decompose()
+        clean = soup.get_text(" ")
         clean = unicodedata.normalize("NFKC", clean)
         clean = "".join(ch for ch in clean if ch.isprintable()).strip()
         clean = re.sub(r"\s+", " ", clean)

@@ -18,6 +18,13 @@ CATEGORIES = {
     "world": "Мир",
 }
 DEFAULTS = {
+    "news_processor": {
+        "summary_max_chars": 600,
+        "candidate_limit": 5,
+        "candidate_window_hours": 48,
+        "max_attempts": 5,
+        "batch_size": 20,
+    },
     "rss_interval_minutes": 10,
     "processing_interval_minutes": 2,
     "delivery_interval_minutes": 1,
@@ -29,6 +36,9 @@ DEFAULTS = {
 
 
 async def initialize(session: AsyncSession) -> None:
+    from app.ai.prompts import restore_prompts
+
+    await restore_prompts(session)
     for code, name in CATEGORIES.items():
         await session.execute(
             insert(Category)

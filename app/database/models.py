@@ -303,3 +303,35 @@ class AuditLog(Entity, Base):
     )
     action: Mapped[str] = mapped_column(String(128), index=True)
     target_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+class AIProfile(Base):
+    __tablename__ = "ai_profiles"
+    task: Mapped[str] = mapped_column(String(32), primary_key=True)
+    configuration_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ai_configurations.id"))
+    encrypted_key: Mapped[str | None] = mapped_column(Text)
+    options: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
+    __table_args__ = (CheckConstraint("task IN ('classification','summary','duplicates','relevance')"),)
+
+
+class AIRequest(Entity, Base):
+    __tablename__ = "ai_requests"
+    task: Mapped[str] = mapped_column(ForeignKey("ai_profiles.task"), index=True)
+    model: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(32))
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    total_tokens: Mapped[int | None] = mapped_column(Integer)
+
+
+class ArticleProcessing(Entity, Base):
+    __tablename__ = "article_processing"
+    article_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("news_articles.id", ondelete="CASCADE"), unique=True)
+    state: Mapped[str] = mapped_column(String(16), server_default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    duplicate_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("news_articles.id", ondelete="SET NULL"))
+    __table_args__ = (CheckConstraint("attempts >= 0"), CheckConstraint("state IN ('queued','running','failed','success','rejected')"), Index("ix_processing_due", "state", "next_attempt_at", "lease_until"))
