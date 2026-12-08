@@ -1,5 +1,13 @@
 # HSE News Collector
 
+## Автоматические рассылки
+
+Примените миграции и запустите `python -m app.scheduler.worker` или сервис `collector-worker` в Docker Compose. Для автоматической доставки worker использует `TELEGRAM_BOT_TOKEN`. Пользователь выбирает категории, часовой пояс, дни и время через бота.
+
+Интервалы в `system_settings` задаются в минутах. `processing_interval_minutes` по умолчанию равен 2, `delivery_interval_minutes` и `delivery_poll_minutes` равны 1, `cleanup_interval_minutes` равен 60. Для очереди ручного сбора `manual_collection_poll_seconds` задаётся в секундах. Индивидуальный интервал источника задаётся в `news_sources.check_interval_minutes`. Срок хранения задаёт `retention_days`.
+
+После простоя worker восстанавливает отправки за последние 24 часа. Подтверждённые сообщения пропускаются при повторе. Если Telegram принял сообщение, а worker потерял ответ или завершился до сохранения квитанции, сообщение может прийти повторно.
+
 ## Новости по запросу
 
 Команда `/news` и кнопка «Получить новости» формируют подборку по сохранённым категориям.
@@ -25,8 +33,8 @@ cooldown_seconds (10). При отказе ИИ сохраняется хрон�
 
 Команды: /start, /categories, /schedule, /settings, /help; /cancel отменяет текущий диалог.
 Первичная настройка включает несколько категорий, часовой пояс IANA, дни недели и до
-восьми времён в формате ЧЧ:ММ. Включение авторассылки сейчас сохраняет флаг; отправка
-новостей будет подключена отдельно. Повторный /start сохраняет параметры профиля.
+восьми времён в формате ЧЧ:ММ. Флаг авторассылки применяется worker перед отправкой.
+Повторный /start сохраняет параметры профиля.
 FSM-черновик хранится в памяти и сбрасывается при перезапуске; сохранённые настройки
 находятся в PostgreSQL. Категории и расписание можно открыть заново из меню.
 
@@ -73,8 +81,8 @@ results = await service.collect_all()
 изолированную БД через TEST_DATABASE_URL: тесты пересоздают её таблицы.
 
 Production-oriented asynchronous service for collecting, normalizing and storing news for a
-personal Telegram news aggregator. This repository covers collection only; message delivery and
-personalization are separate downstream modules.
+personal Telegram news aggregator. The repository includes collection, processing, personalization
+and scheduled delivery.
 
 ## Architecture
 

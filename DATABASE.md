@@ -1,5 +1,7 @@
 # Структура базы данных
 
+Миграция `0008` добавляет `user_settings.delivery_enabled_since`, `delivery_jobs.automatic` и `delivery_history.event_id`. Частичный уникальный индекс охватывает пару `(user_id, scheduled_at)` новых автоматических заданий. Исторические задания сохраняются, а ID события остаётся в квитанции после удаления статьи.
+
 Миграция `0007` добавляет user_settings.last_news_request_at (nullable timestamptz): время
 последнего запроса новой подборки для общего PostgreSQL-ограничения частоты. Ручной просмотр
 не изменяет delivery_history/delivery_jobs. Параметры персонализации находятся в system_settings.

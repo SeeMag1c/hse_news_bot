@@ -1,6 +1,6 @@
 import re
 import uuid
-from datetime import time
+from datetime import UTC, datetime, time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, select
@@ -128,8 +128,9 @@ class UserPreferences:
                 )
             if zone is not None:
                 settings.timezone = zone
-            if enabled is not None:
+            if enabled is not None and enabled != settings.delivery_enabled:
                 settings.delivery_enabled = enabled
+                settings.delivery_enabled_since = datetime.now(UTC)
             if complete:
                 settings.onboarding_complete = True
 

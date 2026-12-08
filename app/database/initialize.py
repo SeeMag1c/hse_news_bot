@@ -18,6 +18,8 @@ CATEGORIES = {
     "world": "Мир",
 }
 DEFAULTS = {
+    "delivery_poll_minutes": 1,
+    "cleanup_interval_minutes": 60,
     "personalization": {
         "ai_enabled": False,
         "candidate_limit": 20,

@@ -180,6 +180,7 @@ class UserSettings(Entity, Base):
     delivery_enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
     onboarding_complete: Mapped[bool] = mapped_column(Boolean, server_default="false")
     last_news_request_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_enabled_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class UserSchedule(Entity, Base):
@@ -227,11 +228,13 @@ class DeliveryJob(Entity, Base):
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     error_code: Mapped[str | None] = mapped_column(String(64))
+    automatic: Mapped[bool] = mapped_column(Boolean, server_default="false")
     __table_args__ = (
         UniqueConstraint("schedule_id", "scheduled_at"),
         CheckConstraint("attempts >= 0"),
         CheckConstraint("status IN ('queued','running','sent','failed','cancelled')"),
         Index("ix_delivery_due", "status", "next_attempt_at", "lease_until"),
+        Index("uq_delivery_automatic_slot", "user_id", "scheduled_at", unique=True, postgresql_where=automatic),
     )
 
 
@@ -244,6 +247,7 @@ class DeliveryHistory(Entity, Base):
         ForeignKey("news_articles.id", ondelete="SET NULL"), index=True
     )
     publication_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    event_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     status: Mapped[str] = mapped_column(String(16), server_default="queued")
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

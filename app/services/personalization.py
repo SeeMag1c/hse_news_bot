@@ -14,6 +14,8 @@ from app.ai.contracts import AIError, PublicNews, Task
 from app.database.models import (
     ArticleStatus,
     Category,
+    DeliveryHistory,
+    DeliveryJob,
     NewsArticle,
     NewsCategory,
     NewsSource,
@@ -119,6 +121,7 @@ class PersonalizationService:
         return (
             select(
                 NewsArticle.id,
+                func.coalesce(NewsArticle.group_id, NewsArticle.id).label("event_id"),
                 timestamp.label("effective_at"),
                 func.row_number()
                 .over(
@@ -205,8 +208,51 @@ class PersonalizationService:
                 logger.info("AI ranking unavailable; using chronological order")
         return items[: opt.digest_limit]
 
+    async def scheduled(self, telegram_id: int, user_id: uuid.UUID) -> list[NewsItem]:
+        options = await self.options()
+        async with self.sessions() as session:
+            _, categories = await self._context(session, telegram_id)
+            eligible = self._eligible(
+                [category.id for category in categories], datetime.now(UTC), options
+            ).subquery()
+            sent = (
+                select(
+                    DeliveryHistory.publication_id,
+                    DeliveryHistory.event_id,
+                    NewsArticle.group_id.label("current_group"),
+                )
+                .join(DeliveryJob, DeliveryJob.id == DeliveryHistory.job_id)
+                .outerjoin(NewsArticle, NewsArticle.id == DeliveryHistory.article_id)
+                .where(DeliveryJob.user_id == user_id, DeliveryHistory.status == "sent")
+                .subquery()
+            )
+            duplicate = (
+                select(1)
+                .select_from(sent)
+                .where(
+                    (sent.c.publication_id == eligible.c.id)
+                    | (sent.c.event_id == eligible.c.event_id)
+                    | (sent.c.current_group == eligible.c.event_id)
+                )
+                .exists()
+            )
+            identities = list(
+                await session.scalars(
+                    select(eligible.c.id)
+                    .where(eligible.c.event_rank == 1, ~duplicate)
+                    .order_by(eligible.c.effective_at.desc(), eligible.c.id.desc())
+                    .limit(options.digest_limit)
+                )
+            )
+        return await self.current(telegram_id, identities, representative=False)
+
     async def current(
-        self, telegram_id: int, identities: list[uuid.UUID], *, category_id: uuid.UUID | None = None
+        self,
+        telegram_id: int,
+        identities: list[uuid.UUID],
+        *,
+        category_id: uuid.UUID | None = None,
+        representative: bool = True,
     ) -> list[NewsItem]:
         opt, now = await self.options(), datetime.now(UTC)
         async with self.sessions() as s:
@@ -218,7 +264,9 @@ class PersonalizationService:
                 return []
             # Recheck the entire eligible set before pagination, not a stale FSM snapshot.
             eligible = self._eligible(ids, now, opt).subquery()
-            accepted = select(eligible.c.id).where(eligible.c.event_rank == 1)
+            accepted = select(eligible.c.id)
+            if representative:
+                accepted = accepted.where(eligible.c.event_rank == 1)
             rows = list(
                 (
                     await s.execute(

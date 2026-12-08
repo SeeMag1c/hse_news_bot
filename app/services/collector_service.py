@@ -3,7 +3,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import select, text
@@ -61,7 +61,7 @@ class CollectorService:
                     return source_id, False
         return dict(await asyncio.gather(*(run(source_id) for source_id in ids)))
 
-    async def collect_source(self, source_id: uuid.UUID, operation_id: uuid.UUID | None = None) -> bool:
+    async def collect_source(self, source_id: uuid.UUID, operation_id: uuid.UUID | None = None, *, scheduled: bool = False) -> bool:
         async with self.sessions.kw["bind"].connect() as connection, self.sessions(bind=connection) as session:
             locked = (await session.execute(
                 text("SELECT pg_try_advisory_lock(:key)"), {"key": advisory_key(source_id)}
@@ -74,6 +74,12 @@ class CollectorService:
                         await session.commit()
                 return False
             try:
+                if scheduled:
+                    source = await session.get(NewsSource, source_id)
+                    if source is None or not source.is_active:
+                        return False
+                    if source.last_checked_at and source.last_checked_at + timedelta(minutes=source.check_interval_minutes) > datetime.now(UTC):
+                        return False
                 return await self._run(session, source_id, operation_id)
             finally:
                 await session.rollback()
@@ -85,6 +91,13 @@ class CollectorService:
     async def _run(self, session: AsyncSession, source_id: uuid.UUID, operation_id: uuid.UUID | None) -> bool:
         source = await session.get(NewsSource, source_id)
         if source is None or not source.is_active:
+            if operation_id:
+                operation = await session.get(CollectionLog, operation_id)
+                if operation:
+                    operation.status = LogStatus.failed
+                    operation.finished_at = datetime.now(UTC)
+                    operation.error_message = "source_disabled"
+                    await session.commit()
             return False
         now = datetime.now(UTC)
         log = await session.get(CollectionLog, operation_id) if operation_id else None
