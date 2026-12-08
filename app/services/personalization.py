@@ -133,6 +133,7 @@ class PersonalizationService:
             .join(NewsSource, NewsSource.id == NewsArticle.source_id)
             .where(
                 NewsSource.is_active,
+                ~NewsArticle.is_excluded,
                 NewsArticle.status == ArticleStatus.processed,
                 func.length(func.trim(NewsArticle.title)) > 0,
                 func.length(func.trim(NewsArticle.summary)) > 0,
@@ -296,6 +297,7 @@ class PersonalizationService:
                     .where(
                         NewsArticle.group_id.in_(groups),
                         NewsSource.is_active,
+                        ~NewsArticle.is_excluded,
                         NewsArticle.status == ArticleStatus.processed,
                         timestamp.between(now - timedelta(hours=opt.freshness_hours), now),
                     )

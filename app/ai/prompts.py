@@ -1,5 +1,6 @@
+import uuid
+
 from sqlalchemy import func, select, text
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.contracts import Task
@@ -14,6 +15,15 @@ DEFAULTS = {
 }
 
 
+async def append_prompt(session: AsyncSession, task: Task, content: str) -> AIPrompt:
+    await session.execute(text("SELECT pg_advisory_xact_lock(813945)"))
+    version = await session.scalar(select(func.max(AIPrompt.version)).where(AIPrompt.name == task))
+    item = AIPrompt(id=uuid.uuid4(), name=task, version=(version or 0) + 1, content=content)
+    session.add(item)
+    await session.flush()
+    return item
+
+
 async def restore_prompts(session: AsyncSession, *, restore: bool = False) -> None:
     """Initialize missing prompts; explicit restore appends a version, preserving history."""
     await session.execute(text("SELECT pg_advisory_xact_lock(813945)"))
@@ -22,6 +32,4 @@ async def restore_prompts(session: AsyncSession, *, restore: bool = False) -> No
             select(func.max(AIPrompt.version)).where(AIPrompt.name == task)
         )
         if version is None or restore:
-            await session.execute(
-                insert(AIPrompt).values(name=task, version=(version or 0) + 1, content=content)
-            )
+            await append_prompt(session, task, content)

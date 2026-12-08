@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block content %}<h1 class="h3 mb-4">Обзор системы</h1><div class="row g-3">{% for label,value in metrics.items() %}<section class="col-md-6 col-xl-4"><div class="card card-body h-100 shadow-sm"><h2 class="h6 text-secondary">{{ label }}</h2><p class="display-6 mb-0">{{ value }}</p></div></section>{% endfor %}</div>{% endblock %}

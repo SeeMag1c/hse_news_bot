@@ -102,6 +102,7 @@ class NewsArticle(Base):
         ForeignKey("news_groups.id", ondelete="SET NULL"), index=True
     )
     summary: Mapped[str | None] = mapped_column(Text)
+    is_excluded: Mapped[bool] = mapped_column(Boolean, server_default="false")
 
     __table_args__ = (
         UniqueConstraint("canonical_url", name="uq_articles_canonical_url"),
@@ -158,6 +159,7 @@ class Category(Entity, Base):
     __tablename__ = "categories"
     code: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(255))
+    sort_order: Mapped[int] = mapped_column(Integer, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true")
 
 
@@ -310,6 +312,21 @@ class AuditLog(Entity, Base):
     )
     action: Mapped[str] = mapped_column(String(128), index=True)
     target_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+class AdminSession(Base):
+    __tablename__ = "admin_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    admin_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("admins.id", ondelete="CASCADE"))
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class LoginThrottle(Base):
+    __tablename__ = "admin_login_throttle"
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class AIProfile(Base):

@@ -42,7 +42,11 @@ class UserPreferences:
                 raise ValueError("Профиль отключён администратором.")
             settings = await s.scalar(select(UserSettings).where(UserSettings.user_id == user.id))
             categories = list(
-                await s.scalars(select(Category).where(Category.is_active).order_by(Category.name))
+                await s.scalars(
+                    select(Category)
+                    .where(Category.is_active)
+                    .order_by(Category.sort_order, Category.name, Category.id)
+                )
             )
             selected = list(
                 await s.scalars(

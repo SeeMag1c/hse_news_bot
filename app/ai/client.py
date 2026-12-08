@@ -8,6 +8,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.ai.contracts import RESULTS, AIError, PublicNews, Task
+from app.ai.endpoint import checked_endpoint
 from app.ai.prompts import BOUNDARY
 from app.ai.storage import AIStore
 
@@ -66,6 +67,7 @@ class AIClient:
             transport=self.transport, trust_env=False, follow_redirects=False
         ) as client:
             for attempt in range(options.retries + 1):
+                endpoint, host_headers, extensions = await checked_endpoint(connection.base_url, mock=isinstance(self.transport, httpx.MockTransport))
                 identity = await self.store.reserve(task, connection)
                 started = time.monotonic()
                 usage, status = {}, "success"
@@ -74,9 +76,10 @@ class AIClient:
                     async with asyncio.timeout(options.timeout):
                         async with client.stream(
                             "POST",
-                            connection.base_url.rstrip("/") + "/chat/completions",
+                            endpoint,
                             json=payload,
-                            headers={"Authorization": "Bearer " + connection.key},
+                            headers={**host_headers, "Authorization": "Bearer " + connection.key},
+                            extensions=extensions,
                             timeout=options.timeout,
                         ) as response:
                             if response.status_code != 200:

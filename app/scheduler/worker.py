@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from app.ai.client import AIClient
 from app.ai.storage import AIStore
 from app.config import get_settings
-from app.database.models import CollectionLog, LogStatus, NewsSource, SystemSetting
+from app.database.models import CollectionLog, LogStatus, NewsSource, SystemSetting, TaskLog
 from app.database.session import SessionFactory, engine
 from app.scheduler.maintenance import Maintenance
 from app.services.automatic_delivery import AutomaticDelivery
@@ -27,7 +27,7 @@ class TelegramMessenger:
 
     async def send(self, telegram_id: int, content: str, url: str) -> int:
         keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="Читать оригинал", url=url)]]
+            inline_keyboard=[[InlineKeyboardButton(text="Р§РёС‚Р°С‚СЊ РѕСЂРёРіРёРЅР°Р»", url=url)]]
         )
         message = await self.bot.send_message(
             telegram_id, content, parse_mode="HTML", reply_markup=keyboard
@@ -55,6 +55,8 @@ class CollectorWorker:
             intervals = dict(
                 (await session.execute(select(SystemSetting.key, SystemSetting.value))).all()
             )
+        enabled = intervals.get("scheduler_enabled", {})
+        await self.service.refresh_settings()
         tasks = [
             (1, "news-processing", "processing_interval_minutes", 2, self.processor.run_batch),
             (2, "cleanup", "cleanup_interval_minutes", 60, self.maintenance.cleanup),
@@ -64,14 +66,25 @@ class CollectorWorker:
                 (3, "schedule-delivery", "delivery_interval_minutes", 1, self.delivery.enqueue),
                 (4, "send-delivery", "delivery_poll_minutes", 1, self.delivery.drain),
             ]
+        self.actions = {name: (key, action) for key, name, _, _, action in tasks}
+        self.actions.update(
+            {
+                "manual-collection": (5, self.process_manual_jobs),
+                "rss-collection": (7, self.service.collect_all),
+            }
+        )
         for key, name, setting, default, action in tasks:
+            if enabled.get(name, True) is False:
+                if self.scheduler.get_job(name):
+                    self.scheduler.remove_job(name)
+                continue
             interval = intervals.get(setting)
             if type(interval) is not int or not 1 <= interval <= 1440:
                 interval = default
             job = self.scheduler.get_job(name)
             if not job or job.trigger.interval.total_seconds() != interval * 60:
                 self.scheduler.add_job(
-                    self.maintenance.run,
+                    self.run_enabled,
                     "interval",
                     minutes=interval,
                     id=name,
@@ -85,7 +98,9 @@ class CollectorWorker:
         if type(manual_seconds) is not int or not 1 <= manual_seconds <= 3600:
             manual_seconds = self.settings.manual_poll_seconds
         manual = self.scheduler.get_job("manual-collection")
-        if not manual or manual.trigger.interval.total_seconds() != manual_seconds:
+        if enabled.get("manual-collection", True) is not False and (
+            not manual or manual.trigger.interval.total_seconds() != manual_seconds
+        ):
             self.scheduler.add_job(
                 self.process_manual_jobs,
                 "interval",
@@ -96,6 +111,12 @@ class CollectorWorker:
                 coalesce=True,
                 next_run_time=datetime.now(UTC),
             )
+        if enabled.get("manual-collection", True) is False and self.scheduler.get_job(
+            "manual-collection"
+        ):
+            self.scheduler.remove_job("manual-collection")
+        if enabled.get("rss-collection", True) is False:
+            sources = []
         desired = {f"source-{source.id}" for source in sources}
         for job in self.scheduler.get_jobs():
             if job.id.startswith("source-") and job.id not in desired:
@@ -123,6 +144,53 @@ class CollectorWorker:
                     coalesce=True,
                     misfire_grace_time=60,
                 )
+
+    async def run_enabled(self, key, name, action):
+        async with SessionFactory() as session:
+            enabled = (
+                await session.scalar(
+                    select(SystemSetting.value).where(SystemSetting.key == "scheduler_enabled")
+                )
+                or {}
+            )
+        if enabled.get(name, True) is not False:
+            await self.maintenance.run(key, name, action)
+
+    async def process_commands(self):
+        async with SessionFactory.begin() as session:
+            commands = list(
+                await session.scalars(
+                    select(TaskLog)
+                    .where(
+                        TaskLog.task_type.startswith("manual:"),
+                        TaskLog.status.in_(["queued", "running"]),
+                    )
+                    .order_by(TaskLog.created_at)
+                    .limit(10)
+                    .with_for_update(skip_locked=True)
+                )
+            )
+            claimed = []
+            for command in commands:
+                if command.attempts >= 5:
+                    command.status, command.error_code = "failed", "attempts_exhausted"
+                    command.finished_at = datetime.now(UTC)
+                    continue
+                command.status, command.attempts = "running", command.attempts + 1
+                claimed.append((command.id, command.task_type.removeprefix("manual:")))
+        for identity, name in claimed:
+            result = False
+            if name in self.actions:
+                key, action = self.actions[name]
+                result = await self.maintenance.run(key, name, action)
+            async with SessionFactory.begin() as session:
+                command = await session.get(TaskLog, identity)
+                command.status = "queued" if result is None else "success" if result else "failed"
+                if result is None:
+                    command.attempts -= 1
+                else:
+                    command.finished_at = datetime.now(UTC)
+                    command.error_code = None if result else "task_failed"
 
     async def process_manual_jobs(self) -> None:
         async with SessionFactory() as session:
@@ -163,6 +231,7 @@ class CollectorWorker:
         while not self.stop_event.is_set():
             try:
                 await self.sync_jobs()
+                await self.maintenance.run(6, "admin-commands", self.process_commands)
             except Exception:
                 logger.exception("Worker synchronization failed")
             try:

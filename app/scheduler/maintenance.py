@@ -6,8 +6,10 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database.models import (
+    AdminSession,
     CollectionLog,
     DeliveryJob,
+    LoginThrottle,
     NewsArticle,
     NewsGroup,
     SystemSetting,
@@ -21,7 +23,9 @@ class Maintenance:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]):
         self.sessions = sessions
 
-    async def run(self, key: int, name: str, action: Callable[[], Awaitable[object]]) -> None:
+    async def run(
+        self, key: int, name: str, action: Callable[[], Awaitable[object]]
+    ) -> bool | None:
         async with self.sessions.kw["bind"].connect() as conn:
             locked = await conn.scalar(
                 text("SELECT pg_try_advisory_lock(813947, :key)"), {"key": key}
@@ -58,6 +62,7 @@ class Maintenance:
                             finished_at=datetime.now(UTC),
                         )
                     )
+                return error is None
             finally:
                 if locked:
                     await conn.rollback()
@@ -68,6 +73,10 @@ class Maintenance:
 
     async def cleanup(self) -> None:
         async with self.sessions.begin() as s:
+            await s.execute(delete(AdminSession).where(AdminSession.expires_at < datetime.now(UTC)))
+            await s.execute(
+                delete(LoginThrottle).where(LoginThrottle.expires_at < datetime.now(UTC))
+            )
             retention = await s.scalar(
                 select(SystemSetting.value).where(SystemSetting.key == "retention_days")
             )

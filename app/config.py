@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://news:news@localhost:5432/news"
     api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
+    admin_cookie_secure: bool = True
     http_timeout_seconds: float = Field(default=20, gt=0)
     http_max_connections: int = Field(default=20, ge=1)
     http_max_redirects: int = Field(default=5, ge=0)
@@ -21,6 +22,13 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     user_agent: str = "HseNewsCollector/1.0 (+https://example.invalid/bot)"
     secret_env_prefix: str = Field(default="NEWS_SECRET_")
+
+    @field_validator("admin_cookie_secure")
+    @classmethod
+    def secure_admin_cookie(cls, value: bool, info):
+        if info.data.get("environment") == "production" and not value:
+            raise ValueError("В production административные cookie требуют HTTPS.")
+        return value
 
     @field_validator("api_key")
     @classmethod
@@ -34,4 +42,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-

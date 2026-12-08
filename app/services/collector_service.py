@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.collectors import COLLECTORS
 from app.collectors.base import NotModified
 from app.config import Settings, get_settings
-from app.database.models import CollectionLog, LogStatus, NewsSource
+from app.database.models import CollectionLog, LogStatus, NewsSource, SystemSetting
 from app.schemas.articles import NewsArticle
 from app.services.classifier import NewsClassifier
 from app.services.deduplicator import NewsDeduplicator
@@ -37,8 +37,12 @@ def safe_error_summary(exc: Exception) -> str:
 
 
 class CollectorService:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], settings: Settings | None = None,
-                 client_factory: Callable[..., httpx.AsyncClient] = httpx.AsyncClient):
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        settings: Settings | None = None,
+        client_factory: Callable[..., httpx.AsyncClient] = httpx.AsyncClient,
+    ):
         self.sessions = sessions
         self.settings = settings or get_settings()
         self.semaphore = asyncio.Semaphore(self.settings.http_max_connections)
@@ -47,25 +51,54 @@ class CollectorService:
         self.deduplicator = NewsDeduplicator()
         self.client_factory = client_factory
 
+    async def refresh_settings(self) -> None:
+        async with self.sessions() as session:
+            overrides = (
+                await session.scalar(
+                    select(SystemSetting.value).where(SystemSetting.key == "external_http")
+                )
+                or {}
+            )
+        previous_limit = self.settings.http_max_connections
+        self.settings = Settings.model_validate({**self.settings.model_dump(), **overrides})
+        if previous_limit != self.settings.http_max_connections:
+            self.semaphore = asyncio.Semaphore(self.settings.http_max_connections)
+
     async def collect_all(self) -> dict[uuid.UUID, bool]:
         """Collect active sources with bounded fan-out; isolate source failures."""
         async with self.sessions() as session:
             ids = list(await session.scalars(select(NewsSource.id).where(NewsSource.is_active)))
         gate = asyncio.Semaphore(self.settings.http_max_connections)
+
         async def run(source_id: uuid.UUID) -> tuple[uuid.UUID, bool]:
             async with gate:
                 try:
                     return source_id, await self.collect_source(source_id)
                 except Exception as exc:
-                    logger.error("Collection failed for source %s: %s", source_id, type(exc).__name__)
+                    logger.error(
+                        "Collection failed for source %s: %s", source_id, type(exc).__name__
+                    )
                     return source_id, False
+
         return dict(await asyncio.gather(*(run(source_id) for source_id in ids)))
 
-    async def collect_source(self, source_id: uuid.UUID, operation_id: uuid.UUID | None = None, *, scheduled: bool = False) -> bool:
-        async with self.sessions.kw["bind"].connect() as connection, self.sessions(bind=connection) as session:
-            locked = (await session.execute(
-                text("SELECT pg_try_advisory_lock(:key)"), {"key": advisory_key(source_id)}
-            )).scalar_one()
+    async def collect_source(
+        self,
+        source_id: uuid.UUID,
+        operation_id: uuid.UUID | None = None,
+        *,
+        scheduled: bool = False,
+    ) -> bool:
+        await self.refresh_settings()
+        async with (
+            self.sessions.kw["bind"].connect() as connection,
+            self.sessions(bind=connection) as session,
+        ):
+            locked = (
+                await session.execute(
+                    text("SELECT pg_try_advisory_lock(:key)"), {"key": advisory_key(source_id)}
+                )
+            ).scalar_one()
             if not locked:
                 if operation_id:
                     operation = await session.get(CollectionLog, operation_id)
@@ -78,7 +111,9 @@ class CollectorService:
                     source = await session.get(NewsSource, source_id)
                     if source is None or not source.is_active:
                         return False
-                    if source.last_checked_at and source.last_checked_at + timedelta(minutes=source.check_interval_minutes) > datetime.now(UTC):
+                    if source.last_checked_at and source.last_checked_at + timedelta(
+                        minutes=source.check_interval_minutes
+                    ) > datetime.now(UTC):
                         return False
                 return await self._run(session, source_id, operation_id)
             finally:
@@ -88,7 +123,9 @@ class CollectorService:
                 )
                 await session.commit()
 
-    async def _run(self, session: AsyncSession, source_id: uuid.UUID, operation_id: uuid.UUID | None) -> bool:
+    async def _run(
+        self, session: AsyncSession, source_id: uuid.UUID, operation_id: uuid.UUID | None
+    ) -> bool:
         source = await session.get(NewsSource, source_id)
         if source is None or not source.is_active:
             if operation_id:
@@ -110,7 +147,9 @@ class CollectorService:
         try:
             timeout = httpx.Timeout(self.settings.http_timeout_seconds)
             limits = httpx.Limits(max_connections=self.settings.http_max_connections)
-            async with self.client_factory(timeout=timeout, limits=limits, trust_env=False) as client:
+            async with self.client_factory(
+                timeout=timeout, limits=limits, trust_env=False
+            ) as client:
                 collector = COLLECTORS[source.type](source, client, self.settings, self.semaphore)
                 try:
                     raw_articles, response = await collector.collect()
@@ -136,7 +175,9 @@ class CollectorService:
                         log.duplicate_count += 1
                 except Exception as exc:
                     log.error_count += 1
-                    logger.warning("Article rejected for source %s: %s", source.id, type(exc).__name__)
+                    logger.warning(
+                        "Article rejected for source %s: %s", source.id, type(exc).__name__
+                    )
             source.last_checked_at = now
             source.last_success_at = now
             source.consecutive_errors = 0
@@ -156,4 +197,3 @@ class CollectorService:
         finally:
             log.finished_at = datetime.now(UTC)
             await session.commit()
-

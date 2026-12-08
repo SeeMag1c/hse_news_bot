@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% block content %}<h1 class="h3 mb-4">{{ 'Редактирование источника' if item else 'Новый RSS-источник' }}</h1><form action="/admin/sources/save" method="post" class="card card-body">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ item.id if item else '' }}">
+<label for="name" class="form-label">Название</label><input id="name" name="name" class="form-control mb-3" maxlength="255" value="{{ item.name if item else '' }}" required>
+<label for="url" class="form-label">Адрес RSS или Atom</label><input id="url" name="url" type="url" class="form-control mb-3" value="{{ item.url if item else '' }}" required>
+<label for="interval" class="form-label">Интервал опроса в минутах</label><input id="interval" name="interval" type="number" min="1" max="10080" class="form-control mb-3" value="{{ item.check_interval_minutes if item else 10 }}" required>
+<label class="form-check mb-3"><input type="checkbox" class="form-check-input" name="active" {% if not item or item.is_active %}checked{% endif %}> Источник включён</label><div><button class="btn btn-primary">Сохранить</button> <a class="btn btn-outline-secondary" href="/admin/sources">Отмена</a></div></form>{% endblock %}

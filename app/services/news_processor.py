@@ -84,7 +84,38 @@ class NewsProcessor:
             count += await self.process(identity)
         return count
 
-    async def retry(self, identity: uuid.UUID) -> bool:
+    async def retry(self, identity: uuid.UUID, *, force: bool = False) -> bool:
+        if force:
+            async with (
+                self.sessions.kw["bind"].connect() as conn,
+                self.sessions(bind=conn) as session,
+            ):
+                key = advisory_key(identity)
+                if not await session.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": key}):
+                    return False
+                try:
+                    article = await session.get(NewsArticle, identity)
+                    if article is None:
+                        return False
+                    await session.execute(
+                        insert(ArticleProcessing)
+                        .values(article_id=identity)
+                        .on_conflict_do_nothing(index_elements=["article_id"])
+                    )
+                    job = await session.scalar(
+                        select(ArticleProcessing)
+                        .where(ArticleProcessing.article_id == identity)
+                        .with_for_update()
+                    )
+                    job.state, job.attempts, job.next_attempt_at = "queued", 0, datetime.now(UTC)
+                    job.error_code, job.lease_until, job.duplicate_of = None, None, None
+                    article.status = ArticleStatus.new
+                    await session.commit()
+                    return True
+                finally:
+                    await session.rollback()
+                    await session.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+                    await session.commit()
         async with self.sessions.begin() as s:
             job = await s.scalar(
                 select(ArticleProcessing)
@@ -317,6 +348,9 @@ class NewsProcessor:
                 await s.flush()
                 candidate.group_id = group.id
                 return group.id
+        group = await s.scalar(select(NewsGroup).where(NewsGroup.event_key == str(article.id)))
+        if group is not None:
+            return group.id
         group = NewsGroup(event_key=str(article.id), title=title)
         s.add(group)
         await s.flush()

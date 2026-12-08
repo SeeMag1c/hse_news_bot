@@ -1,5 +1,15 @@
 # Структура базы данных
 
+Миграция `0010` добавляет news_articles.is_excluded (boolean, default false).
+Исключённые публикации сохраняют оригинал, категории, группу и историю обработки.
+Признак проверяется всеми сценариями выдачи. Ручные команды планировщика используют
+существующую task_logs со статусами queued/running/success/failed.
+
+Миграция `0009` добавляет categories.sort_order (integer, default 0),
+admin_sessions (хеш токена, admin_id, CSRF-токен, expires_at) и admin_login_throttle
+(хеш IP, число попыток, expires_at). Сессии связаны с admins через FK CASCADE.
+Администратор с is_active=false теряет доступ при следующем запросе.
+
 Миграция `0008` добавляет `user_settings.delivery_enabled_since`, `delivery_jobs.automatic` и `delivery_history.event_id`. Частичный уникальный индекс охватывает пару `(user_id, scheduled_at)` новых автоматических заданий. Исторические задания сохраняются, а ID события остаётся в квитанции после удаления статьи.
 
 Миграция `0007` добавляет user_settings.last_news_request_at (nullable timestamptz): время

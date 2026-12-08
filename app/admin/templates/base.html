@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Администрирование новостей</title>
+<link href="/admin/static/bootstrap.min.css" rel="stylesheet">
+</head><body class="bg-light"><header class="bg-dark text-white py-3"><nav class="container d-flex flex-wrap gap-3 align-items-center" aria-label="Главное меню"><a class="text-white fw-bold text-decoration-none" href="/admin/">Новости · Управление</a>
+{% if csrf and request.url.path != '/admin/login' %}<a class="text-white" href="/admin/">Обзор</a><a class="text-white" href="/admin/sources">RSS-источники</a><a class="text-white" href="/admin/categories">Категории</a><form action="/admin/logout" method="post" class="ms-auto"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-outline-light btn-sm">Выйти</button></form>{% endif %}</nav></header>
+{% if csrf and request.url.path != '/admin/login' %}<nav class="container d-flex flex-wrap gap-3 py-3 border-bottom" aria-label="Разделы управления">{% for path,label in [('ai','ИИ API'),('prompts','Промпты'),('scheduler','Планировщик'),('news','Публикации'),('users','Пользователи'),('system','Система'),('logs','Журналы')] %}<a href="/admin/{{ path }}">{{ label }}</a>{% endfor %}</nav>{% endif %}
+<main class="container py-4">{% block content %}{% endblock %}</main></body></html>
