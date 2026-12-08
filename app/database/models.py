@@ -178,6 +178,8 @@ class UserSettings(Entity, Base):
     )
     timezone: Mapped[str] = mapped_column(String(64), server_default="Europe/Moscow")
     delivery_enabled: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    onboarding_complete: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    last_news_request_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class UserSchedule(Entity, Base):
@@ -188,7 +190,8 @@ class UserSchedule(Entity, Base):
     local_time: Mapped[time] = mapped_column(Time)
     timezone: Mapped[str] = mapped_column(String(64), server_default="Europe/Moscow")
     is_active: Mapped[bool] = mapped_column(Boolean, server_default="true")
-    __table_args__ = (UniqueConstraint("user_id", "local_time", "timezone"),)
+    weekdays: Mapped[int] = mapped_column(Integer, server_default="127")
+    __table_args__ = (UniqueConstraint("user_id", "local_time", "timezone"), CheckConstraint("weekdays BETWEEN 1 AND 127", name="ck_schedule_weekdays"))
 
 
 class NewsCategory(Base):

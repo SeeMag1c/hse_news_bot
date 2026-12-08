@@ -1,5 +1,11 @@
 # Структура базы данных
 
+Миграция `0007` добавляет user_settings.last_news_request_at (nullable timestamptz): время
+последнего запроса новой подборки для общего PostgreSQL-ограничения частоты. Ручной просмотр
+не изменяет delivery_history/delivery_jobs. Параметры персонализации находятся в system_settings.
+
+Миграция `0006` расширяет существующие таблицы: user_settings.onboarding_complete (boolean, default false) и user_schedules.weekdays (integer, default 127, CHECK 1..127). Дни хранятся битами от понедельника (1) до воскресенья (64). Старые расписания остаются ежедневными. local_time и timezone по-прежнему описывают локальное правило, UTC-моменты будущих доставок рассчитываются отдельно.
+
 Миграция `0005` добавляет `article_processing`: UUID id, уникальный article_id (FK CASCADE), state, attempts, next_attempt_at, lease_until, error_code, duplicate_of (FK SET NULL), created_at/updated_at. Очередь индексируется по состоянию и срокам; попытки неотрицательны. Готовность материала хранится в news_articles.status, результат — summary и news_categories; оригинальные публикации остаются в БД.
 
 Схема PostgreSQL описывается моделями SQLAlchemy в `app/database/models.py`. Миграции Alembic `0001`–`0003` создают текущую структуру. Первые две миграции содержат базовые таблицы сбора и основной слой хранения; `0003` задаёт для новых источников интервал опроса 10 минут. Все идентификаторы — UUID, кроме Telegram ID и идентификатора сообщения Telegram. Поля `DateTime(timezone=True)` хранят абсолютное время с часовым поясом; приложение использует UTC. `user_schedules.local_time` — намеренно локальное время суток, интерпретируемое в `timezone` расписания.

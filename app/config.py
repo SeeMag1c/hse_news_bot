@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str = "postgresql+asyncpg://news:news@localhost:5432/news"
     api_key: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None
     http_timeout_seconds: float = Field(default=20, gt=0)
     http_max_connections: int = Field(default=20, ge=1)
     http_max_redirects: int = Field(default=5, ge=0)

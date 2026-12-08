@@ -30,6 +30,16 @@ services:
     stop_grace_period: 20s
     restart: unless-stopped
 
+  bot:
+    build: .
+    command: ["python", "-m", "app.bot"]
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 20s
+
   collector-worker:
     build: .
     command: ["python", "-m", "app.scheduler.worker"]

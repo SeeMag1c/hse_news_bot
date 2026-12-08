@@ -18,6 +18,12 @@ CATEGORIES = {
     "world": "Мир",
 }
 DEFAULTS = {
+    "personalization": {
+        "ai_enabled": False,
+        "candidate_limit": 20,
+        "ai_timeout_seconds": 5,
+        "cooldown_seconds": 10,
+    },
     "news_processor": {
         "summary_max_chars": 600,
         "candidate_limit": 5,
