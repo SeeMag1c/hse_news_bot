@@ -1,55 +1,122 @@
+x-app: &app
+  image: hse-news-bot:${APP_IMAGE_TAG:-local}
+  init: true
+  restart: unless-stopped
+  env_file: ${APP_ENV_FILE:-.env}
+  environment:
+    ENVIRONMENT: production
+    ADMIN_COOKIE_SECURE: "true"
+    DATABASE_HOST: postgres
+    DATABASE_URL: ""
+    POSTGRES_ADMIN_PASSWORD: ""
+    TZ: UTC
+  read_only: true
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 60s
+  networks: [backend, egress]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+  depends_on:
+    postgres: {condition: service_healthy}
+    migrate: {condition: service_completed_successfully}
+
 services:
-  db:
+  postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
+      POSTGRES_USER: postgres
       POSTGRES_DB: ${POSTGRES_DB:-news}
-      POSTGRES_USER: ${POSTGRES_USER:-news}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      APP_DB_USER: ${POSTGRES_USER:-news}
+      APP_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      TZ: UTC
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/10-app.sh:ro
+    networks: [backend]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d \"$$POSTGRES_DB\""]
       interval: 5s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-
-  api:
-    build: .
-    env_file: .env
-    depends_on:
-      db:
-        condition: service_healthy
-    ports:
-      - "8000:8000"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 15s
       timeout: 5s
-      retries: 5
-    stop_grace_period: 20s
-    restart: unless-stopped
-
+      retries: 12
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [backend]
+    healthcheck: {disable: true}
+  admin:
+    <<: *app
+    build: .
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${NGINX_INTERNAL_IP:-172.30.20.10}", "--no-access-log", "--timeout-graceful-shutdown", "45"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.runtime_health", "admin"]
+      interval: 20s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
   bot:
-    build: .
+    <<: *app
     command: ["python", "-m", "app.bot"]
-    env_file: .env
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: unless-stopped
-    stop_grace_period: 20s
-
-  collector-worker:
-    build: .
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.runtime_health", "process"]
+      interval: 20s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+  worker:
+    <<: *app
     command: ["python", "-m", "app.scheduler.worker"]
-    env_file: .env
-    depends_on:
-      db:
-        condition: service_healthy
-    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.runtime_health", "process"]
+      interval: 20s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+  nginx:
+    image: nginx:1.28-alpine
     restart: unless-stopped
-
+    ports: ["80:80", "443:443"]
+    environment:
+      SERVER_NAME: ${SERVER_NAME:?Set SERVER_NAME}
+      NGINX_ENVSUBST_FILTER: "^SERVER_NAME$"
+    volumes:
+      - ./deploy/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERT_DIR:?Set TLS_CERT_DIR}:/etc/nginx/tls:ro
+    networks:
+      backend:
+        ipv4_address: ${NGINX_INTERNAL_IP:-172.30.20.10}
+      edge:
+    depends_on:
+      admin: {condition: service_healthy}
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 volumes:
   postgres_data:
-
+networks:
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BACKEND_SUBNET:-172.30.20.0/24}
+  egress:
+  edge:

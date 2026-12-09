@@ -1,0 +1,7 @@
+services:
+  admin:
+    environment:
+      ENVIRONMENT: development
+      ADMIN_COOKIE_SECURE: "false"
+    ports:
+      - "127.0.0.1:8080:8000"

@@ -1,5 +1,12 @@
 # HSE News Collector
 
+## Linux-развёртывание
+
+Актуальные команды, TLS, миграции, обновление, backup и restore описаны в
+[DEPLOYMENT.md](DEPLOYMENT.md). Production Compose содержит postgres, admin, bot,
+worker, nginx и одноразовый migrate. Начните с заполнения .env.example и действующего
+TLS-сертификата. Обновление выполняется через `sh ops/deploy.sh`.
+
 ## Административная панель
 
 В меню доступны ИИ API, версии промптов, планировщик, публикации, пользователи,
@@ -37,7 +44,7 @@ Bootstrap хранится локально, поэтому панель не з
 
 ## Автоматические рассылки
 
-Примените миграции и запустите `python -m app.scheduler.worker` или сервис `collector-worker` в Docker Compose. Для автоматической доставки worker использует `TELEGRAM_BOT_TOKEN`. Пользователь выбирает категории, часовой пояс, дни и время через бота.
+Примените миграции и запустите `python -m app.scheduler.worker` или сервис `worker` в Docker Compose. Для автоматической доставки worker использует `TELEGRAM_BOT_TOKEN`. Пользователь выбирает категории, часовой пояс, дни и время через бота.
 
 Интервалы в `system_settings` задаются в минутах. `processing_interval_minutes` по умолчанию равен 2, `delivery_interval_minutes` и `delivery_poll_minutes` равны 1, `cleanup_interval_minutes` равен 60. Для очереди ручного сбора `manual_collection_poll_seconds` задаётся в секундах. Индивидуальный интервал источника задаётся в `news_sources.check_interval_minutes`. Срок хранения задаёт `retention_days`.
 
@@ -62,7 +69,9 @@ cooldown_seconds (10). При отказе ИИ сохраняется хрон�
 
 Задайте `TELEGRAM_BOT_TOKEN` в `.env`, примените миграции и инициализацию:
 `python -m alembic upgrade head`, `python -m app.database.initialize`.
-Запуск бота: `python -m app.bot` или `docker compose up -d --build bot`.
+Запуск бота: `python -m app.bot` или `docker compose build admin`, затем
+`docker compose up -d --no-build bot`. Контейнеры admin, bot, worker и migrate
+используют один образ.
 Бот использует long polling, работает в личных чатах и требует единственного процесса
 на токен. Настроенный ранее webhook необходимо отключить перед переходом на polling.
 
@@ -121,7 +130,7 @@ and scheduled delivery.
 
 ## Architecture
 
-The FastAPI process owns the REST API only. A separate `collector-worker` restores and reconciles
+The FastAPI process owns the admin interface and REST API. A separate `worker` restores and reconciles
 per-source schedules from PostgreSQL, claims durable manual jobs, and runs adapters. All collectors
 implement `fetch()`, `parse()` and `collect()`; the collector registry is the extension point for a
 new source type.
@@ -170,17 +179,15 @@ Build images, then run the migration once as a distinct deployment step. The API
 migrate automatically, preventing several replicas from racing migrations.
 
 ```bash
-docker compose build
-docker compose run --rm api alembic upgrade head
-docker compose up -d
-docker compose ps
-curl http://localhost:8000/health
+sh ops/deploy.sh
+docker compose run --rm --no-deps admin python -m app.admin.initialize
+sh ops/status.sh https://news.example.com
 ```
 
 After the initial migration, the requested command is sufficient:
 
 ```bash
-docker compose up -d --build
+sh ops/deploy.sh
 ```
 
 OpenAPI is at `http://localhost:8000/docs`. Mutating source endpoints and manual collection require

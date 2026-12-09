@@ -6,7 +6,10 @@ from app.config import get_settings
 
 settings = get_settings()
 engine = create_async_engine(
-    settings.database_url, pool_pre_ping=True, connect_args={"server_settings": {"timezone": "UTC"}}
+    settings.database_url,
+    pool_pre_ping=True,
+    hide_parameters=True,
+    connect_args={"server_settings": {"timezone": "UTC"}},
 )
 SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
 

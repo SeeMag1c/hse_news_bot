@@ -1,5 +1,4 @@
 import asyncio
-import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
@@ -11,6 +10,8 @@ from app.bot.news import NewsJobs, build_news_router
 from app.bot.ui import build_router
 from app.config import get_settings
 from app.database.session import SessionFactory, engine
+from app.logging_setup import configure_logging
+from app.runtime_health import heartbeat
 from app.services.personalization import PersonalizationService
 from app.services.user_preferences import UserPreferences
 
@@ -53,12 +54,13 @@ async def main() -> None:
                 ]
             ]
         )
-        await dispatcher(UserPreferences(SessionFactory)).start_polling(bot)
+        async with heartbeat():
+            await dispatcher(UserPreferences(SessionFactory)).start_polling(bot)
     finally:
         await bot.session.close()
         await engine.dispose()
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=get_settings().log_level)
+    configure_logging(get_settings().log_level)
     asyncio.run(main())

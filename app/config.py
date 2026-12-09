@@ -1,14 +1,43 @@
 from functools import lru_cache
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     environment: str = "development"
-    database_url: str = "postgresql+asyncpg://news:news@localhost:5432/news"
+    database_url: str = Field(
+        default="postgresql+asyncpg://news:news@localhost:5432/news", repr=False
+    )
+    database_host: str = "localhost"
+    database_port: int = Field(default=5432, ge=1, le=65535)
+    postgres_db: str = "news"
+    postgres_user: str = "news"
+    postgres_password: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def database_from_components(self):
+        if (
+            self.environment == "production"
+            and self.database_url == "postgresql+asyncpg://news:news@localhost:5432/news"
+        ):
+            raise ValueError("Задайте DATABASE_URL или пустое значение и компоненты подключения.")
+        if not self.database_url:
+            if not self.postgres_password:
+                raise ValueError("POSTGRES_PASSWORD is required")
+            self.database_url = URL.create(
+                "postgresql+asyncpg",
+                username=self.postgres_user,
+                password=self.postgres_password.get_secret_value(),
+                host=self.database_host,
+                port=self.database_port,
+                database=self.postgres_db,
+            ).render_as_string(hide_password=False)
+        return self
+
     api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
     admin_cookie_secure: bool = True

@@ -13,6 +13,8 @@ from app.ai.storage import AIStore
 from app.config import get_settings
 from app.database.models import CollectionLog, LogStatus, NewsSource, SystemSetting, TaskLog
 from app.database.session import SessionFactory, engine
+from app.logging_setup import configure_logging
+from app.runtime_health import heartbeat
 from app.scheduler.maintenance import Maintenance
 from app.services.automatic_delivery import AutomaticDelivery
 from app.services.collector_service import CollectorService
@@ -48,6 +50,22 @@ class CollectorWorker:
         )
         self.scheduler = AsyncIOScheduler(timezone="UTC")
         self.stop_event = asyncio.Event()
+        self.active_tasks = set()
+
+    async def tracked(self, callback, *args, **kwargs):
+        task = asyncio.current_task()
+        self.active_tasks.add(task)
+        try:
+            return await callback(*args, **kwargs)
+        finally:
+            self.active_tasks.discard(task)
+
+    def schedule(self, callback, trigger, **options):
+        args = options.pop("args", [])
+        kwargs = options.pop("kwargs", {})
+        return self.scheduler.add_job(
+            self.tracked, trigger, args=[callback, *args], kwargs=kwargs, **options
+        )
 
     async def sync_jobs(self) -> None:
         async with SessionFactory() as session:
@@ -83,7 +101,7 @@ class CollectorWorker:
                 interval = default
             job = self.scheduler.get_job(name)
             if not job or job.trigger.interval.total_seconds() != interval * 60:
-                self.scheduler.add_job(
+                self.schedule(
                     self.run_enabled,
                     "interval",
                     minutes=interval,
@@ -101,7 +119,7 @@ class CollectorWorker:
         if enabled.get("manual-collection", True) is not False and (
             not manual or manual.trigger.interval.total_seconds() != manual_seconds
         ):
-            self.scheduler.add_job(
+            self.schedule(
                 self.process_manual_jobs,
                 "interval",
                 seconds=manual_seconds,
@@ -127,7 +145,7 @@ class CollectorWorker:
             seconds = source.check_interval_minutes * 60
             current_seconds = existing.trigger.interval.total_seconds() if existing else None
             if current_seconds != seconds:
-                self.scheduler.add_job(
+                self.schedule(
                     self.service.collect_source,
                     "interval",
                     minutes=source.check_interval_minutes,
@@ -252,8 +270,15 @@ class CollectorWorker:
             except NotImplementedError:
                 signal.signal(sig, lambda *_: loop.call_soon_threadsafe(self.stop_event.set))
         try:
-            await self.periodic_sync()
+            async with heartbeat():
+                await self.periodic_sync()
         finally:
+            self.scheduler.pause()
+            if self.active_tasks:
+                _, pending = await asyncio.wait(self.active_tasks, timeout=45)
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
             self.scheduler.shutdown(wait=False)
             if self.bot:
                 await self.bot.session.close()
@@ -261,7 +286,7 @@ class CollectorWorker:
 
 
 def main() -> None:
-    logging.basicConfig(level=get_settings().log_level)
+    configure_logging(get_settings().log_level)
     asyncio.run(CollectorWorker().run())
 
 

@@ -13,8 +13,10 @@ from app.utils.security import UnsafeURLError, validate_public_url
 router = APIRouter(prefix="/sources", tags=["sources"])
 
 
-async def source_or_404(source_id: uuid.UUID, session: AsyncSession) -> NewsSource:
-    source = await session.get(NewsSource, source_id)
+async def source_or_404(
+    source_id: uuid.UUID, session: AsyncSession, *, for_update: bool = False
+) -> NewsSource:
+    source = await session.get(NewsSource, source_id, with_for_update=for_update)
     if source is None:
         raise HTTPException(status_code=404, detail="Source not found")
     return source
@@ -53,13 +55,15 @@ async def get_source(source_id: uuid.UUID, session: AsyncSession = Depends(get_s
 async def update_source(
     source_id: uuid.UUID, payload: SourceUpdate, session: AsyncSession = Depends(get_session)
 ):
-    source = await source_or_404(source_id, session)
     values = payload.model_dump(exclude_unset=True, mode="json")
     if "url" in values:
         try:
             await validate_public_url(values["url"])
         except UnsafeURLError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    source = await source_or_404(source_id, session, for_update=True)
+    source.configure_feed(values.pop("url", source.url), payload.type or source.type)
+    values.pop("type", None)
     for key, value in values.items():
         setattr(source, key, value)
     await session.commit()

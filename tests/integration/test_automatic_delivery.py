@@ -4,9 +4,10 @@ from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 from aiogram.methods import SendMessage
 from sqlalchemy import delete, select, update
+from test_admin_panel import client_for, login
 from test_personalization import publication, setup, subscribe
 
 from app.config import Settings
@@ -19,6 +20,8 @@ from app.database.models import (
     UserSchedule,
     UserSettings,
 )
+from app.database.session import get_session
+from app.main import app
 from app.scheduler import worker as worker_module
 from app.scheduler.calendar import due_slots
 from app.scheduler.maintenance import Maintenance
@@ -157,6 +160,70 @@ async def test_block_and_schedule_change(pg_sessions):
             await s.scalar(select(DeliveryJob.error_code).where(DeliveryJob.status == "failed"))
             == "telegram_blocked"
         )
+
+
+async def test_telegram_network_failure_recovered_after_restart(pg_sessions):
+    now, first_slot = await prepare(pg_sessions)
+    bot = AsyncMock()
+    bot.send_message.return_value.message_id = 321
+    bot.send_message.side_effect = TelegramNetworkError(
+        SendMessage(chat_id=42, text="test"), "offline"
+    )
+    worker = AutomaticDelivery(pg_sessions, TelegramMessenger(bot))
+    await worker.enqueue(first_slot)
+    await worker.drain()
+    async with pg_sessions.begin() as s:
+        job = await s.scalar(select(DeliveryJob))
+        assert (job.status, job.attempts, job.error_code) == ("queued", 1, "TelegramNetworkError")
+        assert job.next_attempt_at > now
+        rows = list(await s.scalars(select(DeliveryHistory)))
+        assert sorted((row.status, row.attempts) for row in rows) == [("queued", 0), ("queued", 1)]
+        job.next_attempt_at = now
+
+    bot.send_message.side_effect = None
+    restarted = AutomaticDelivery(pg_sessions, TelegramMessenger(bot))
+    await restarted.drain()
+    assert bot.send_message.await_count == 3
+    async with pg_sessions() as s:
+        job = await s.scalar(select(DeliveryJob))
+        assert (job.status, job.attempts) == ("sent", 2)
+        rows = list(await s.scalars(select(DeliveryHistory)))
+        assert sorted((row.status, row.attempts, row.telegram_message_id) for row in rows) == [
+            ("sent", 1, 321), ("sent", 2, 321),
+        ]
+
+
+async def test_admin_can_disable_queued_schedule(pg_sessions):
+    now, first_slot = await prepare(pg_sessions)
+    messenger = AsyncMock()
+    worker = AutomaticDelivery(pg_sessions, messenger)
+    await worker.enqueue(first_slot)
+    async with pg_sessions() as s:
+        job = await s.scalar(select(DeliveryJob))
+    client = await client_for(pg_sessions)
+    try:
+        async with client:
+            page = f"/admin/users/{job.user_id}"
+            action = f"{page}/schedules/{job.schedule_id}/toggle"
+            assert (await client.post(action)).status_code == 303
+            token = await login(client)
+            assert action in (await client.get(page)).text
+            assert (await client.post(action)).status_code == 403
+            assert (await client.post(action, data={"csrf": token})).status_code == 303
+            await worker.drain()
+            messenger.send.assert_not_awaited()
+            async with pg_sessions() as s:
+                schedule = await s.get(UserSchedule, job.schedule_id)
+                cancelled = await s.get(DeliveryJob, job.id)
+                assert schedule.is_active is False
+                assert cancelled.status == "cancelled" and cancelled.error_code == "schedule_changed"
+            assert (await client.post(action, data={"csrf": token})).status_code == 303
+            await worker.enqueue(first_slot)
+            async with pg_sessions() as s:
+                assert (await s.get(UserSchedule, job.schedule_id)).is_active is True
+                assert list(await s.scalars(select(DeliveryJob.status))) == ["cancelled"]
+    finally:
+        app.dependency_overrides.pop(get_session, None)
 
 
 async def test_dst_and_worker_lock(pg_sessions):

@@ -196,8 +196,8 @@ async def source_form(
     return render(request, "source_form.html", csrf=row.csrf_token, item=item)
 
 
-async def source(db, identity):
-    item = await db.get(NewsSource, identity)
+async def source(db, identity, *, for_update: bool = False):
+    item = await db.get(NewsSource, identity, with_for_update=for_update)
     if item is None or item.type != SourceType.rss:
         raise HTTPException(404, "RSS-источник не найден.")
     return item
@@ -228,15 +228,13 @@ async def save_source(request: Request, db: AsyncSession = Depends(get_session))
             422, "Проверьте название, публичный HTTP(S)-адрес и интервал от 1 до 10080 минут."
         ) from None
     item = (
-        await source(db, parse_identity(data["id"]))
+        await source(db, parse_identity(data["id"]), for_update=True)
         if data.get("id")
         else NewsSource(id=uuid.uuid4(), type=SourceType.rss)
     )
-    changed = item.url != str(payload.url)
-    item.name, item.url = payload.name, str(payload.url)
+    item.configure_feed(str(payload.url), SourceType.rss)
+    item.name = payload.name
     item.check_interval_minutes, item.is_active = payload.check_interval_minutes, payload.is_active
-    if changed:
-        item.etag, item.last_modified, item.last_checked_at = None, None, None
     db.add(item)
     db.add(AuditLog(admin_id=admin.id, action="source_save", target_id=item.id))
     await commit(db)

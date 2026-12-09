@@ -80,6 +80,9 @@ class SourceUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_fields(self):
+        for field in ("name", "url", "type", "is_active", "check_interval_minutes", "settings"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
         if self.category is not None and self.category not in ALLOWED_CATEGORIES:
             raise ValueError("unknown category")
         if self.settings is not None:

@@ -9,7 +9,6 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.bot.news import format_news
 from app.database.models import (
     Category,
     DeliveryHistory,
@@ -23,6 +22,7 @@ from app.database.models import (
 )
 from app.database.repositories.storage import SettingsRepository
 from app.scheduler.calendar import due_slots
+from app.services.news_presentation import format_news
 from app.services.personalization import PersonalizationService
 
 WINDOW = timedelta(hours=24)

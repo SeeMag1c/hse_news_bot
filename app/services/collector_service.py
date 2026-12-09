@@ -144,6 +144,7 @@ class CollectorService:
         else:
             log.status, log.started_at = LogStatus.running, now
         await session.commit()
+        requested_feed = source.url, source.type
         try:
             timeout = httpx.Timeout(self.settings.http_timeout_seconds)
             limits = httpx.Limits(max_connections=self.settings.http_max_connections)
@@ -155,6 +156,10 @@ class CollectorService:
                     raw_articles, response = await collector.collect()
                 except NotModified:
                     raw_articles, response = [], None
+            await session.refresh(source, with_for_update=True)
+            if not source.is_active or (source.url, source.type) != requested_feed:
+                log.status, log.error_message = LogStatus.failed, "source_changed"
+                return False
             log.fetched_count = len(raw_articles)
             for raw in raw_articles:
                 try:
@@ -187,8 +192,12 @@ class CollectorService:
             log.status = LogStatus.partial if log.error_count else LogStatus.success
             return True
         except Exception as exc:
-            source.last_checked_at = now
-            source.consecutive_errors += 1
+            await session.rollback()
+            await session.refresh(source, with_for_update=True)
+            await session.refresh(log)
+            if source.is_active and (source.url, source.type) == requested_feed:
+                source.last_checked_at = now
+                source.consecutive_errors += 1
             log.status = LogStatus.failed
             log.error_count += 1
             log.error_message = safe_error_summary(exc)

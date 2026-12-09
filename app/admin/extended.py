@@ -408,6 +408,25 @@ async def user_toggle(
     return await finish(db, admin, "user_toggle", identity, "/admin/users/" + str(identity))
 
 
+@router.post("/users/{identity}/schedules/{schedule_id}/toggle")
+async def user_schedule_toggle(
+    identity: uuid.UUID,
+    schedule_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_session),
+):
+    admin, _, _ = await form(request, db)
+    schedule = await db.scalar(
+        select(UserSchedule)
+        .where(UserSchedule.id == schedule_id, UserSchedule.user_id == identity)
+        .with_for_update()
+    )
+    if schedule is None:
+        raise HTTPException(404, "Расписание не найдено.")
+    schedule.is_active = not schedule.is_active
+    return await finish(db, admin, "user_schedule_toggle", schedule_id, f"/admin/users/{identity}")
+
+
 @router.get("/system")
 async def system(request: Request, db: AsyncSession = Depends(get_session)):
     _, row = await auth.require_admin(request, db)

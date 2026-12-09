@@ -1,4 +1,3 @@
-import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -12,11 +11,10 @@ from app.admin.routes import render
 from app.admin.routes import router as admin_router
 from app.api.routes import articles, health, sources
 from app.config import get_settings
+from app.logging_setup import configure_logging
 
 settings = get_settings()
-logging.basicConfig(
-    level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-)
+configure_logging(settings.log_level)
 
 app = FastAPI(title="News Collector", version="1.0.0")
 app.include_router(sources.router, prefix="/api/v1")

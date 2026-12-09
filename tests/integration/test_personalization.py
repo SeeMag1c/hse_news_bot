@@ -194,7 +194,7 @@ async def test_telegram_registration_to_news(pg_sessions):
     await chat.click("save")
     await chat.send("09:00")
     await chat.click("save")
-    await chat.send("/news")
+    await chat.send("Получить новости")
     await asyncio.gather(*list(chat.dp["news_jobs"].tasks))
     responses = [
         method

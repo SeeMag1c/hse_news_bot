@@ -71,6 +71,11 @@ class NewsSource(Base):
 
     __table_args__ = (CheckConstraint("check_interval_minutes > 0"),)
 
+    def configure_feed(self, url: str, source_type: SourceType) -> None:
+        if (self.url, self.type) != (url, source_type):
+            self.url, self.type = url, source_type
+            self.etag = self.last_modified = self.last_checked_at = None
+
 
 class NewsArticle(Base):
     __tablename__ = "news_articles"

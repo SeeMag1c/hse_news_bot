@@ -1,4 +1,13 @@
 .env
+/.local-admin-credentials
+.env.*
+!.env.example
+/backups/
+/.deploy.lock
+/deploy/tls/
+*.dump
+*.pem
+*.key
 .aws/
 .venv/
 venv/
@@ -15,6 +24,7 @@ build/
 /SPEC.md
 /ARCHITECTURE.md
 /ROADMAP.md
+/TEST_REPORT.md
 /.pg-test/
 /.pg-test.log
 
