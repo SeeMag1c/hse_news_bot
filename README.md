@@ -1,240 +1,153 @@
 # HSE News Collector
 
-## Linux-развёртывание
+Персональный агрегатор новостей в Telegram. Система собирает RSS/Atom-ленты,
+обрабатывает публикации общим AI-конвейером, формирует подборки по категориям
+и отправляет их по расписанию либо по запросу.
 
-Актуальные команды, TLS, миграции, обновление, backup и restore описаны в
-[DEPLOYMENT.md](DEPLOYMENT.md). Production Compose содержит postgres, admin, bot,
-worker, nginx и одноразовый migrate. Начните с заполнения .env.example и действующего
-TLS-сертификата. Обновление выполняется через `sh ops/deploy.sh`.
+## Возможности
 
-## Административная панель
+- Регистрация через Telegram и сохранение категорий, часового пояса, дней недели
+  и нескольких ежедневных времён рассылки.
+- Ручная подборка новостей с пагинацией и ссылками на оригинальные публикации.
+- Централизованный сбор настроенных администратором RSS/Atom-источников.
+- Классификация, краткое содержание, выявление публикаций об одном событии
+  и ограниченные повторные попытки ИИ-обработки.
+- Персональные автоматические рассылки с историей отправки и восстановлением
+  заданий после перезапуска.
+- Панель для управления источниками, категориями, моделями и промптами,
+  планировщиком, публикациями, пользователями и системными параметрами.
 
-В меню доступны ИИ API, версии промптов, планировщик, публикации, пользователи,
-системные параметры и журналы. Для сохранения API-ключей задайте `AI_MASTER_KEY`
-в окружении процесса. Ключ Fernet можно создать через
-`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
-Сохраните мастер-ключ отдельно от БД и передайте одинаковое значение веб-приложению
-и worker. Пустое поле API-ключа сохраняет прежний ключ.
+## Технологии
 
-Проверка модели требует явного подтверждения возможной тарификации. Введённый Base URL
-должен вести на публичный HTTPS-адрес. Клиент проверяет DNS, закрепляет проверенный IP
-и отклоняет перенаправления. Промпты сохраняются новыми версиями.
+Python 3.12+, aiogram 3, FastAPI, Jinja2, Bootstrap, SQLAlchemy 2 async,
+PostgreSQL 16, asyncpg, Alembic, feedparser, httpx, Pydantic 2,
+APScheduler 3, pytest, Ruff, Docker Compose и Nginx.
 
-Настройки worker перечитываются при синхронизации, обычно в течение 30 секунд.
-Ручные запуски выполняются через очередь TaskLog в отдельном worker. Отключение
-периодической задачи сохраняет возможность её явного ручного запуска. Действующие
-запросы завершаются со своими параметрами, новые операции читают обновлённые настройки.
-Для полного набора функций примените миграции до `0010`.
+PostgreSQL хранит состояние, настройки и очереди. Redis и Celery не используются.
 
-Примените `python -m alembic upgrade head`, затем выполните
-`python -m app.admin.initialize`. Команда запросит логин и пароль от 12 символов,
-скрывая ввод пароля. Она создаёт первого администратора в общей базе проекта.
-Панель доступна по адресу `/admin/` существующего FastAPI-приложения.
-Для локального запуска используйте `uvicorn app.main:app`.
+## Структура проекта
 
-Cookie по умолчанию требуют HTTPS. Для разработки на localhost через HTTP задайте
-`ADMIN_COOKIE_SECURE=false`. В production требуется HTTPS и защищённая cookie.
-Сессия действует восемь часов, выход отзывает её в PostgreSQL. После пяти попыток
-входа с одного IP действует ограничение на 15 минут. Формы защищены CSRF-токенами.
-
-Доступны обзор системы, RSS-источники и категории. Архивирование выключает источник
-с сохранением новостей и журнала. Проверка доступности учитывает SSRF-защиту и robots.txt,
-а ручной сбор помещается в очередь worker. Порядок категорий применяется в боте.
-Bootstrap хранится локально, поэтому панель не зависит от доступности CDN.
-
-## Автоматические рассылки
-
-Примените миграции и запустите `python -m app.scheduler.worker` или сервис `worker` в Docker Compose. Для автоматической доставки worker использует `TELEGRAM_BOT_TOKEN`. Пользователь выбирает категории, часовой пояс, дни и время через бота.
-
-Интервалы в `system_settings` задаются в минутах. `processing_interval_minutes` по умолчанию равен 2, `delivery_interval_minutes` и `delivery_poll_minutes` равны 1, `cleanup_interval_minutes` равен 60. Для очереди ручного сбора `manual_collection_poll_seconds` задаётся в секундах. Индивидуальный интервал источника задаётся в `news_sources.check_interval_minutes`. Срок хранения задаёт `retention_days`.
-
-После простоя worker восстанавливает отправки за последние 24 часа. Подтверждённые сообщения пропускаются при повторе. Если Telegram принял сообщение, а worker потерял ответ или завершился до сохранения квитанции, сообщение может прийти повторно.
-
-## Новости по запросу
-
-Команда `/news` и кнопка «Получить новости» формируют подборку по сохранённым категориям.
-«Новости по категориям» позволяет выбрать одну из них, не меняя подписку.
-Одна страница показывает одно событие, ссылки на оригиналы и кнопки перелистывания.
-Перед повторным показом проверяются актуальность, категории и активность источников.
-Повторный ручной запрос может показать уже просмотренные публикации.
-
-По умолчанию используется хронологическая сортировка без ИИ. Для дополнительного
-ранжирования настройте AI-профиль relevance и `system_settings.personalization.ai_enabled=true`.
-Параметры `digest_limit` (10) и `freshness_hours` (24) задаются отдельными системными ключами.
-В объекте `personalization` доступны candidate_limit (20), ai_timeout_seconds (5),
-cooldown_seconds (10). При отказе ИИ сохраняется хронологический порядок.
-Миграция 0007 добавляет PostgreSQL-координацию ограничения частоты ручных запросов.
-
-## Telegram: регистрация и настройки
-
-Задайте `TELEGRAM_BOT_TOKEN` в `.env`, примените миграции и инициализацию:
-`python -m alembic upgrade head`, `python -m app.database.initialize`.
-Запуск бота: `python -m app.bot` или `docker compose build admin`, затем
-`docker compose up -d --no-build bot`. Контейнеры admin, bot, worker и migrate
-используют один образ.
-Бот использует long polling, работает в личных чатах и требует единственного процесса
-на токен. Настроенный ранее webhook необходимо отключить перед переходом на polling.
-
-Команды: /start, /categories, /schedule, /settings, /help; /cancel отменяет текущий диалог.
-Первичная настройка включает несколько категорий, часовой пояс IANA, дни недели и до
-восьми времён в формате ЧЧ:ММ. Флаг авторассылки применяется worker перед отправкой.
-Повторный /start сохраняет параметры профиля.
-FSM-черновик хранится в памяти и сбрасывается при перезапуске; сохранённые настройки
-находятся в PostgreSQL. Категории и расписание можно открыть заново из меню.
-
-## Централизованная обработка новостей
-
-Примените `python -m alembic upgrade head` и `python -m app.database.initialize`.
-Настройте AI-профили classification, summary и duplicates; worker выполняет NewsProcessor
-каждые 2 минуты по умолчанию. Управление выполняется через сервис
-`NewsProcessor(SessionFactory, AIClient(AIStore(SessionFactory)))`:
-`await processor.run_batch()`, `await processor.process(article_id)` и
-`await processor.retry(article_id)` для неуспешной обработки.
-
-Параметры находятся в JSONB-значении system_settings с ключом `news_processor`.
-Готовый результат имеет статус `processed`, summary, группу события и связи категорий.
-Ошибки остаются в article_processing с кодом и временем следующего повтора.
-Краткое содержание в текущей версии выбирается из исходных предложений: 2–4 предложения
-на русском, максимум 600 символов по умолчанию. Это позволяет отклонять добавленные факты.
-Очень короткий исходный текст не дополняется выдуманным содержимым и остаётся с ошибкой.
-Существующие промпты автоматически не перезаписываются: стандартные версии можно
-восстановить через `restore_prompts(session, restore=True)` с фиксацией транзакции.
-
-## News Collector: этап RSS/Atom
-
-После `python -m alembic upgrade head` задайте адреса источников в БД через существующий
-API управления источниками. Реальные RSS-адреса СМИ не включены и не проверялись.
-Новые источники имеют интервал 10 минут; `check_interval_minutes` задаёт индивидуальный
-интервал, `settings.request_delay_seconds` — минимальную задержку для origin.
-Запуск автономного процесса: `python -m app.scheduler.worker`.
-
-Сервисный вызов из асинхронного приложения:
-
-```python
-from app.database.session import SessionFactory
-from app.services.collector_service import CollectorService
-
-service = CollectorService(SessionFactory)
-# await service.collect_source(source_id)  # UUID активного источника
-results = await service.collect_all()
+```text
+app/
+  admin/         маршруты, аутентификация и шаблоны панели
+  ai/            OpenAI-совместимый клиент, конфигурации и промпты
+  api/           внутренние REST-маршруты и проверки состояния
+  bot/           aiogram UI, команды и выдача новостей
+  collectors/    RSS/Atom, HTTP, robots.txt и адаптеры источников
+  database/      модели, репозитории и инициализация справочников
+  scheduler/     отдельный worker и расписание фоновых задач
+  services/      сбор, обработка, персонализация и доставка
+migrations/      версии схемы Alembic
+deploy/          конфигурация Nginx и инициализация PostgreSQL
+ops/             развёртывание, состояние и backup/restore
+tests/
+  unit/
+  integration/
+docker-compose.yml
+docker-compose.local.yml
+Dockerfile
+INSTALL.md
+ADMIN_GUIDE.md
+USER_GUIDE.md
+ARCHITECTURE.md
+ROADMAP.md
+TEST_REPORT.md
 ```
 
-Сбор соблюдает robots.txt, не скачивает страницы статей и не вызывает ИИ.
-Если robots недоступен или запрещает URL, источник получает ошибку в collection_logs;
-остальные источники продолжают работу. Для интеграционных тестов используйте только
-изолированную БД через TEST_DATABASE_URL: тесты пересоздают её таблицы.
+## Требования к серверу
 
-Production-oriented asynchronous service for collecting, normalizing and storing news for a
-personal Telegram news aggregator. The repository includes collection, processing, personalization
-and scheduled delivery.
+Linux-сервер с Docker Engine и Docker Compose v2, поддерживающим `up --wait`,
+DNS-именем для панели, действующим TLS-сертификатом, свободными портами 80 и 443
+и доступом к Telegram API, RSS-источникам и выбранному ИИ-провайдеру. Compose
+использует PostgreSQL 16. Практический стартовый ориентир — 2 vCPU, 4 GB RAM
+и 20 GB диска. Фактическое место зависит от числа источников, объёма лент и срока
+хранения. Этот ориентир не является результатом нагрузочного теста.
 
-## Architecture
+## Быстрый запуск на Linux
 
-The FastAPI process owns the admin interface and REST API. A separate `worker` restores and reconciles
-per-source schedules from PostgreSQL, claims durable manual jobs, and runs adapters. All collectors
-implement `fetch()`, `parse()` and `collect()`; the collector registry is the extension point for a
-new source type.
+Подробная инструкция и настройки сервера находятся в [INSTALL.md](INSTALL.md).
+Краткая последовательность:
 
-Collection pipeline:
+1. Создать DNS-запись и получить сертификат доверенного центра сертификации.
+2. Заполнить `.env` на основе [.env.example](.env.example). Настоящие секреты
+   нельзя сохранять в Git.
+3. Запустить `sh ops/deploy.sh` из каталога проекта. Скрипт проверяет Compose,
+   собирает общий образ, применяет миграции и запускает сервисы.
+4. Создать администратора командой
+   `docker compose run --rm --no-deps admin python -m app.admin.initialize`.
+5. Открыть `https://<SERVER_NAME>/admin/`.
 
-1. Acquire a PostgreSQL advisory lock derived from the source UUID.
-2. Fetch with timeouts, retries, a response-size limit, checked redirects and conditional headers.
-3. Parse RSS/Atom, mapped JSON API, or selector-driven HTML.
-4. Normalize, classify, and calculate a SHA-256 content hash.
-5. Insert with PostgreSQL `ON CONFLICT DO NOTHING`; database constraints keep repeats idempotent.
-6. Persist counters and sanitized failure information in `collection_logs`.
+Для входа и плановых рассылок требуется `TELEGRAM_BOT_TOKEN`. Без настроенных
+моделей ИИ сбор RSS продолжится, а статьи будут ждать обработки.
 
-HTML collection checks `robots.txt`, honors its crawl delay and supports a per-source delay. SSRF
-defenses reject URL credentials and all private, loopback, link-local, multicast, reserved or
-unspecified DNS results. Every redirect target is validated again.
+## Docker Compose
 
-## Requirements
+Основной Compose запускает PostgreSQL, одноразовый сервис миграций, FastAPI admin,
+Telegram bot, отдельный worker и Nginx. PostgreSQL доступен только во внутренней
+сети контейнеров. Публичные порты 80/443 принадлежат Nginx.
 
-- Docker Engine with Docker Compose v2 (recommended), or Python 3.12+ and PostgreSQL 14+
-- PostgreSQL is mandatory for integration tests and runtime; SQLite is not supported
+Общий образ строится один раз сервисом admin. Для локальной проверки панели
+предусмотрен файл `docker-compose.local.yml`, который публикует порт 8080 только
+на localhost и отключает флаг Secure для cookie в режиме разработки. Подробности
+в [INSTALL.md](INSTALL.md).
 
-## Installation and configuration
+## Конфигурация и база данных
 
-```bash
-cp .env.example .env
-```
+Инфраструктурные секреты читаются из окружения через `.env`. Параметры продукта,
+которые меняются в панели или Telegram, хранятся в PostgreSQL. `AI_MASTER_KEY`
+используется для шифрования API-ключей ИИ и должен быть одинаковым у admin и worker.
+Резервируйте его отдельно от БД и храните защищённо.
 
-Change `POSTGRES_PASSWORD` and `API_KEY`. In production set `ENVIRONMENT=production`; startup then
-rejects an absent API key. Adapter secrets are never placed directly into source JSON. Use an
-environment reference such as `"value": "env:NEWS_SECRET_PROVIDER_KEY"` and provide the variable
-to both application containers.
+После запуска PostgreSQL миграции применяются командой
+`python -m alembic upgrade head`. В Compose это выполняет отдельный контейнер
+`migrate`. Инициализация категорий, параметров и стандартных промптов выполняется
+через `python -m app.database.initialize`. Эта процедура безопасна при повторном
+запуске.
 
-Common source settings:
+## Создание администратора и запуск бота
 
-- API: `params`, `headers`, `auth`, `items_path`, `field_mapping`. Auth supports bearer and API-key
-  modes; secret values use `env:VARIABLE` references.
-- HTML: `item_selector`, `link_selector`, `title_selector`, `description_selector`,
-  `author_selector`, `date_selector`, `image_selector`, `extract_full_text`, and
-  `request_delay_seconds`.
-- RSS/Atom needs no adapter settings.
+Первый администратор создаётся интерактивно:
 
-## Run
-
-Build images, then run the migration once as a distinct deployment step. The API and worker do not
-migrate automatically, preventing several replicas from racing migrations.
-
-```bash
-sh ops/deploy.sh
+```sh
 docker compose run --rm --no-deps admin python -m app.admin.initialize
-sh ops/status.sh https://news.example.com
 ```
 
-After the initial migration, the requested command is sufficient:
+Пароль вводится скрыто, его минимальная длина — 12 символов. Бот запускается
+отдельным контейнером и использует long polling:
 
-```bash
-sh ops/deploy.sh
+```sh
+docker compose up -d --no-build bot
+docker compose logs -f bot
 ```
 
-OpenAPI is at `http://localhost:8000/docs`. Mutating source endpoints and manual collection require
-`X-API-Key`; read endpoints are available to internal consumers. Manual collection returns HTTP 202
-and an operation UUID immediately. Poll `/api/v1/collection-logs` for the outcome.
+Для ручного запуска вне Docker после установки зависимостей используйте
+`python -m app.bot`. Одновременно для одного токена должен работать один процесс
+long polling. Если ранее для токена был настроен webhook, перед запуском polling
+его требуется отключить.
 
-```bash
-curl -X POST http://localhost:8000/api/v1/sources \
-  -H 'Content-Type: application/json' -H "X-API-Key: $API_KEY" \
-  -d '{"name":"Example feed","url":"https://example.com/feed.xml","type":"rss","check_interval_minutes":30}'
-```
+## Тесты и проверки
 
-Deleting a source is a soft delete: it disables collection while preserving articles and history.
-Re-enable it using `PATCH` with `{"is_active":true}`.
+Установите dev-зависимости через `pip install -e '.[dev]'`. Ruff запускается так:
 
-## API
-
-- `GET|POST /api/v1/sources`
-- `GET|PATCH|DELETE /api/v1/sources/{id}`
-- `POST /api/v1/sources/{id}/collect`
-- `GET /api/v1/articles` and `GET /api/v1/articles/{id}`
-- `GET /api/v1/collection-logs`
-- `GET /health`
-
-Article listing accepts all specified source/category/language/status and date filters, plus
-`limit`, `offset`, `sort_by`, and `sort_order`. Default order is
-`collected_at DESC, id DESC`.
-
-## Development and tests
-
-```bash
-python3.12 -m venv .venv
-. .venv/bin/activate
-pip install -e '.[dev]'
+```sh
 ruff check .
 pytest tests/unit
 ```
 
-Integration tests require an isolated PostgreSQL database through `TEST_DATABASE_URL`. Parsing
-tests use fixed fixtures and never depend on live news sites.
+Интеграционные тесты требуют отдельную временную PostgreSQL и переменную
+`TEST_DATABASE_URL`:
 
-```bash
-TEST_DATABASE_URL=postgresql+asyncpg://news:password@localhost:5432/news_test pytest -m integration
+```sh
+TEST_DATABASE_URL='postgresql+asyncpg://test_user:test_password@127.0.0.1:5432/news_test' pytest -m integration
 ```
 
-## Operations
+Интеграционная фикстура удаляет таблицы и накатывает миграции в указанной базе.
+Используйте только отдельную тестовую базу без пользовательских данных.
 
-Run one migration job per release before rolling replicas. Multiple workers are safe: queued rows
-use `FOR UPDATE SKIP LOCKED`, inserts are atomic, and advisory locks prevent concurrent collection
-of the same source. Logs omit headers and adapter settings so resolved credentials are not emitted.
+
+## Документация для владельца
+
+- [Установка и обновление на Linux](INSTALL.md)
+- [Руководство администратора](ADMIN_GUIDE.md)
+- [Руководство пользователя Telegram-бота](USER_GUIDE.md)
+- [Архитектура и схема данных](ARCHITECTURE.md)

@@ -22,7 +22,6 @@ build/
 *.egg-info/
 /AGENTS.md
 /SPEC.md
-/ARCHITECTURE.md
 /ROADMAP.md
 /TEST_REPORT.md
 /.pg-test/
