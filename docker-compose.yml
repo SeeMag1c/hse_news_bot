@@ -9,6 +9,7 @@ x-app: &app
     DATABASE_HOST: postgres
     DATABASE_URL: ""
     POSTGRES_ADMIN_PASSWORD: ""
+    NGROK_AUTHTOKEN: ""
     TZ: UTC
   read_only: true
   tmpfs: ["/tmp:size=64m,mode=1777"]

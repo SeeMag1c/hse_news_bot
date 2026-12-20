@@ -1,8 +1,9 @@
 import asyncio
+import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, CallbackQuery
 
 from app.ai.client import AIClient
 from app.ai.storage import AIStore
@@ -16,10 +17,30 @@ from app.services.personalization import PersonalizationService
 from app.services.user_preferences import UserPreferences
 
 
+async def log_action(handler, event, data):
+    # Use the matched handler, never the message text, arguments or button token.
+    name = data["handler"].callback.__name__
+    if isinstance(event, CallbackQuery):
+        parts = (event.data or "").split(":", 3)
+        action = parts[2] if len(parts) >= 3 else ""
+        if action in {
+            "page", "sources", "category", "categories", "cat", "next", "prev",
+            "cancel", "save", "zone", "day", "daily", "time", "enable", "delete", "confirm",
+        }:
+            name = f"button:{action}"
+    elif name in {"start", "news", "categories", "schedule", "settings", "cancel", "help_message"}:
+        name = "/" + name.removesuffix("_message")
+    user = event.from_user
+    logging.getLogger("telegram.access").info("user_id=%s %s", user.id if user else "-", name)
+    return await handler(event, data)
+
+
 def dispatcher(preferences: UserPreferences) -> Dispatcher:
     dp = Dispatcher(
         storage=MemoryStorage(), events_isolation=SimpleEventIsolation(), preferences=preferences
     )
+    dp.message.middleware(log_action)
+    dp.callback_query.middleware(log_action)
     jobs = NewsJobs()
     dp["news_jobs"] = jobs
     dp.include_router(

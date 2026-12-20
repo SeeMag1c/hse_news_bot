@@ -86,6 +86,35 @@ async def news_click(chat, action):
     await asyncio.gather(*list(chat.dp["news_jobs"].tasks))
 
 
+async def test_rss_fallback_without_ai(pg_sessions):
+    async with pg_sessions.begin() as s:
+        source, cats = await setup(s)
+        article = NewsArticle(
+            source_id=source.id, title="Новости технологий", category="technology",
+            description="Описание из RSS", status=ArticleStatus.new,
+            url="https://example.com/rss-item", canonical_url="https://example.com/rss-item",
+            content_hash="a" * 64, published_at=NOW,
+        )
+        s.add(article)
+        await s.flush()
+        identity = article.id
+    await subscribe(pg_sessions, cats["technology"])
+    service = PersonalizationService(pg_sessions)
+    assert await service.current(42, [identity]) == []
+    async with pg_sessions.begin() as s:
+        await s.execute(
+            update(SystemSetting)
+            .where(SystemSetting.key == "personalization")
+            .values(value={"rss_fallback": True})
+        )
+    item, = await service.build(42)
+    assert item.summary == "Описание из RSS"
+    assert item.categories == ("Технологии",)
+    async with pg_sessions.begin() as s:
+        (await s.get(NewsArticle, identity)).is_excluded = True
+    assert await service.current(42, [identity]) == []
+
+
 async def test_filters_events_order_and_limits(pg_sessions):
     async with pg_sessions.begin() as s:
         source, cats = await setup(s)
