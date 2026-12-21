@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.access_log import AccessLog
 from app.admin.extended import router as extended_admin_router
 from app.admin.routes import render
 from app.admin.routes import router as admin_router
@@ -17,6 +18,8 @@ settings = get_settings()
 configure_logging(settings.log_level)
 
 app = FastAPI(title="News Collector", version="1.0.0")
+if settings.environment == "development":
+    app.add_middleware(AccessLog)
 app.include_router(sources.router, prefix="/api/v1")
 app.include_router(articles.router, prefix="/api/v1")
 app.include_router(health.router)

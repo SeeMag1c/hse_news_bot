@@ -1,0 +1,36 @@
+services:
+  team-api:
+    restart: unless-stopped
+    image: hse-news-bot:${APP_IMAGE_TAG:-local}
+    env_file: .env.team
+    environment:
+      ENVIRONMENT: production
+      ADMIN_COOKIE_SECURE: "true"
+      AI_MASTER_KEY: ${AI_MASTER_KEY:?Set AI_MASTER_KEY}
+      DATABASE_URL: ""
+      DATABASE_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-news}
+      POSTGRES_USER: ${POSTGRES_USER:-news}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    command: ["uvicorn", "team_api:app", "--app-dir", "/app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]
+    volumes:
+      - ./deploy/team_api.py:/app/team_api.py:ro
+    networks: [backend, team]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  tunnel:
+    image: ngrok/ngrok:latest
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    command: ["http", "http://team-api:8000", "--inspect=false", "--log=stdout"]
+    restart: unless-stopped
+    networks: [team]
+    depends_on: [team-api]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+networks:
+  team: {}

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.client import AIClient
 from app.ai.contracts import AIError, PublicNews, Task
 from app.database.models import (
+    AIProfile,
     ArticleStatus,
     Category,
     DeliveryHistory,
@@ -19,6 +20,7 @@ from app.database.models import (
     NewsArticle,
     NewsCategory,
     NewsSource,
+    SourceType,
     SystemSetting,
     User,
     UserCategory,
@@ -34,6 +36,7 @@ class PersonalizationOptions(BaseModel):
     freshness_hours: int = Field(default=24, ge=1, le=720)
     candidate_limit: int = Field(default=20, ge=1, le=100)
     ai_enabled: bool = False
+    rss_fallback: bool = False
     ai_timeout_seconds: float = Field(default=5, gt=0, le=30)
     cooldown_seconds: int = Field(default=10, ge=1, le=300)
 
@@ -118,6 +121,22 @@ class PersonalizationService:
     @staticmethod
     def _eligible(category_ids, now: datetime, opt: PersonalizationOptions):
         timestamp = func.coalesce(NewsArticle.published_at, NewsArticle.collected_at)
+        ready = (
+            (NewsArticle.status == ArticleStatus.processed)
+            & (func.length(func.trim(NewsArticle.summary)) > 0)
+            & NewsArticle.id.in_(
+                select(NewsCategory.article_id).where(NewsCategory.category_id.in_(category_ids))
+            )
+        )
+        if opt.rss_fallback:
+            # Keep raw articles in the AI queue and leave moderation decisions intact.
+            ready |= (
+                (NewsSource.type == SourceType.rss)
+                & (NewsArticle.status == ArticleStatus.new)
+                & (func.length(func.trim(NewsArticle.description)) > 0)
+                & NewsArticle.category.in_(select(Category.code).where(Category.id.in_(category_ids)))
+                & ~select(AIProfile.task).where(AIProfile.task.in_(["classification", "summary"])).exists()
+            )
         return (
             select(
                 NewsArticle.id,
@@ -134,17 +153,11 @@ class PersonalizationService:
             .where(
                 NewsSource.is_active,
                 ~NewsArticle.is_excluded,
-                NewsArticle.status == ArticleStatus.processed,
+                ready,
                 func.length(func.trim(NewsArticle.title)) > 0,
-                func.length(func.trim(NewsArticle.summary)) > 0,
                 NewsArticle.url.op("~")(r"^https?://[^/@\s]+([/?#]|$)"),
                 timestamp >= now - timedelta(hours=opt.freshness_hours),
                 timestamp <= now,
-                NewsArticle.id.in_(
-                    select(NewsCategory.article_id).where(
-                        NewsCategory.category_id.in_(category_ids)
-                    )
-                ),
             )
         )
 
@@ -278,6 +291,7 @@ class PersonalizationService:
                 ).all()
             )
             groups = {a.group_id for a, _ in rows if a.group_id}
+            rss_labels = {c.code: c.name for c in categories}
             labels = {}
             for identity, name in (
                 await s.execute(
@@ -310,8 +324,8 @@ class PersonalizationService:
                 a.id: NewsItem(
                     a.id,
                     a.title,
-                    a.summary,
-                    tuple(labels.get(a.id, [])),
+                    a.description.strip()[:600] if a.status == ArticleStatus.new else a.summary,
+                    (rss_labels[a.category],) if a.status == ArticleStatus.new else tuple(labels.get(a.id, [])),
                     a.published_at or a.collected_at,
                     a.published_at is None,
                     name,
