@@ -29,7 +29,7 @@ class TelegramMessenger:
 
     async def send(self, telegram_id: int, content: str, url: str) -> int:
         keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="Р§РёС‚Р°С‚СЊ РѕСЂРёРіРёРЅР°Р»", url=url)]]
+            inline_keyboard=[[InlineKeyboardButton(text="Читать оригинал", url=url)]]
         )
         message = await self.bot.send_message(
             telegram_id, content, parse_mode="HTML", reply_markup=keyboard
