@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import SendMessage
+from aiogram.methods import EditMessageText, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update
 from aiogram.types import User as TelegramUser
 from sqlalchemy import func, select
@@ -32,7 +32,7 @@ class MockTelegram(BaseSession):
                 date=datetime.now(UTC),
                 chat=Chat(id=42, type="private"),
                 text=method.text,
-            )
+            ).as_(bot)
         return True
 
     async def stream_content(self, *args, **kwargs):
@@ -144,3 +144,30 @@ async def test_schedule_toggle_and_confirmed_deletion(pg_sessions):
     async with pg_sessions() as s:
         assert await s.scalar(select(func.count()).select_from(User)) == 0
         assert await s.scalar(select(func.count()).select_from(UserSchedule)) == 0
+
+
+async def test_edit_topics_in_place_and_cancel(pg_sessions):
+    async with pg_sessions.begin() as s:
+        await initialize(s)
+    chat = Conversation(pg_sessions)
+    await chat.send("✨ Мои темы")
+    menu = chat.api.calls[-1]
+    assert isinstance(menu, SendMessage)
+    assert "Выбрано 0 из 8" in menu.text
+    rows = menu.reply_markup.inline_keyboard
+    assert [len(row) for row in rows[:4]] == [2] * 4
+    first = rows[0][0].callback_data
+    await chat.click("all")
+    updated = chat.api.calls[-1]
+    assert isinstance(updated, EditMessageText)
+    assert "Выбрано 8 из 8" in updated.text
+    assert updated.reply_markup.inline_keyboard[0][0].callback_data == first
+    await chat.click(first.split(":", 2)[2])
+    assert "Выбрано 7 из 8" in chat.api.calls[-1].text
+    await chat.click("save")
+    assert len((await chat.preferences.get(42))["selected"]) == 7
+    await chat.send("Мои категории")
+    await chat.click("none")
+    assert "Без тем" in chat.api.calls[-1].text
+    await chat.click("cancel")
+    assert len((await chat.preferences.get(42))["selected"]) == 7

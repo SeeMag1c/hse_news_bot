@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from aiogram.methods import SendMessage
+from aiogram.methods import EditMessageText
 from aiogram.types import CallbackQuery, Update
 from sqlalchemy import select, update
 from test_bot_preferences import Conversation
@@ -90,10 +90,15 @@ async def test_rss_fallback_without_ai(pg_sessions):
     async with pg_sessions.begin() as s:
         source, cats = await setup(s)
         article = NewsArticle(
-            source_id=source.id, title="Новости технологий", category="technology",
-            description="Описание из RSS", status=ArticleStatus.new,
-            url="https://example.com/rss-item", canonical_url="https://example.com/rss-item",
-            content_hash="a" * 64, published_at=NOW,
+            source_id=source.id,
+            title="Новости технологий",
+            category="technology",
+            description="Описание из RSS",
+            status=ArticleStatus.new,
+            url="https://example.com/rss-item",
+            canonical_url="https://example.com/rss-item",
+            content_hash="a" * 64,
+            published_at=NOW,
         )
         s.add(article)
         await s.flush()
@@ -107,7 +112,7 @@ async def test_rss_fallback_without_ai(pg_sessions):
             .where(SystemSetting.key == "personalization")
             .values(value={"rss_fallback": True})
         )
-    item, = await service.build(42)
+    (item,) = await service.build(42)
     assert item.summary == "Описание из RSS"
     assert item.categories == ("Технологии",)
     async with pg_sessions.begin() as s:
@@ -228,7 +233,10 @@ async def test_telegram_registration_to_news(pg_sessions):
     responses = [
         method
         for method in chat.api.calls
-        if isinstance(method, SendMessage) and method.parse_mode == "HTML"
+        if isinstance(method, EditMessageText)
+        and method.parse_mode == "HTML"
+        and method.reply_markup
+        and method.reply_markup.inline_keyboard[0][0].url
     ]
     assert len(responses) == 1
     assert "&lt;новый&gt; &amp;" in responses[0].text
@@ -238,12 +246,15 @@ async def test_telegram_registration_to_news(pg_sessions):
     assert responses[0].reply_markup.inline_keyboard[1][0].url.startswith("https://example.com/")
     await news_click(chat, "page:1")
     assert any(
-        isinstance(method, SendMessage) and "Другая новость" in method.text
+        isinstance(method, EditMessageText) and "Другая новость" in method.text
         for method in chat.api.calls
     )
     await reset_rate(pg_sessions)
     await chat.send("Новости по категориям")
     await news_click(chat, "category:" + cats["society"].hex)
+    assert chat.api.calls[-1].reply_markup.inline_keyboard[-1][0].text == "‹ К темам"
+    await news_click(chat, "topics:0")
+    assert "По темам" in chat.api.calls[-1].text
     profile = await chat.preferences.get(42)
     assert profile["selected"] == [str(cats["society"])]
 
@@ -256,6 +267,9 @@ async def test_empty_telegram_response(pg_sessions):
     await chat.send("/news")
     await asyncio.gather(*list(chat.dp["news_jobs"].tasks))
     assert any(
-        isinstance(method, SendMessage) and "Актуальных публикаций" in method.text
+        isinstance(method, EditMessageText) and "Актуальных публикаций" in method.text
         for method in chat.api.calls
     )
+
+    await news_click(chat, "topics:0")
+    assert "По темам" in chat.api.calls[-1].text

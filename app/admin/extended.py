@@ -129,6 +129,11 @@ async def ai_check(task: Task, request: Request, db: AsyncSession = Depends(get_
         async with asyncio.timeout(15):
             await client.check_connection(task, allow_test_request=True)
         message = "Подключение работает, ответ прошёл проверку."
+    except AIError as exc:
+        if exc.retry_after:
+            message = f"Проверка отложена. Повторите через {exc.retry_after} с ({exc.code})."
+        else:
+            message = "Проверка не удалась. Проверьте конфигурацию и журнал ИИ."
     except Exception:
         message = "Проверка не удалась. Проверьте конфигурацию и журнал ИИ."
     await finish(db, admin, "ai_connection_check")
@@ -508,6 +513,7 @@ async def logs(
         "tasks": TaskLog,
         "collection": CollectionLog,
         "ai": AIRequest,
+        "ai_all": AIRequest,
         "processing": ArticleProcessing,
         "delivery": DeliveryJob,
         "audit": AuditLog,
@@ -519,7 +525,7 @@ async def logs(
     if kind == "collection":
         query = query.where(CollectionLog.error_count > 0)
     elif kind == "ai":
-        query = query.where(AIRequest.status != "success")
+        query = query.where(AIRequest.status.notin_(["success", "running"]))
     elif kind == "processing":
         query = query.where(ArticleProcessing.state.in_(["failed", "rejected"]))
     elif kind == "delivery":

@@ -19,7 +19,12 @@ def format_news(item: NewsItem, zone: str) -> str:
 
     def render() -> str:
         title, summary, categories = [html.escape(value) for value in values]
-        return f"<b>{title}</b>\n\n{summary}\n\nКатегории: {categories}\n{label}: {item.published_at.astimezone(timezone):%d.%m.%Y %H:%M} ({html.escape(timezone.key)})\nИсточник: {clipped(item.source, 255)}"
+        topics = f"🏷 {categories}\n" if categories else ""
+        return (
+            f"<b>{title}</b>\n\n{summary}\n\n"
+            f"{topics}<b>{clipped(item.source, 255)}</b>\n"
+            f"<i>{label}: {item.published_at.astimezone(timezone):%d.%m.%Y %H:%M} ({html.escape(timezone.key)})</i>"
+        )
 
     while len(render()) > 3800:
         index = max(range(3), key=lambda i: len(html.escape(values[i])))

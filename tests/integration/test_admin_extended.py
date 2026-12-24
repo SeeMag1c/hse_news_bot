@@ -11,6 +11,7 @@ from app.database.initialize import initialize
 from app.database.models import (
     AIProfile,
     AIPrompt,
+    AIRequest,
     ArticleProcessing,
     ArticleStatus,
     Category,
@@ -53,6 +54,21 @@ async def test_ai_keys_prompts_and_security(pg_sessions, monkeypatch):
                 assert (await client.post("/admin/ai/summary/save", data=data)).status_code == 303
             page = await client.get("/admin/ai")
             assert page.status_code == 200 and "test-key" not in page.text
+            async with pg_sessions.begin() as s:
+                s.add(AIRequest(task="summary", model="successful-model", status="success"))
+                s.add(
+                    AIRequest(
+                        task="summary",
+                        model="limited-model",
+                        status="http_429",
+                        diagnostics={"delay_s": 77, "signals": "requests_per_minute"},
+                    )
+                )
+            errors = await client.get("/admin/logs?kind=ai")
+            assert "Пауза 77 с" in errors.text and "запросы в минуту" in errors.text
+            assert "successful-model" not in errors.text
+            all_calls = await client.get("/admin/logs?kind=ai_all")
+            assert "successful-model" in all_calls.text and "limited-model" in all_calls.text
             connection = await AIStore(pg_sessions).load(Task.summary)
             assert (
                 connection.key == "test-key"

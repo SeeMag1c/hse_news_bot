@@ -61,6 +61,7 @@ RESULTS = {
 
 
 class AIError(Exception):
-    def __init__(self, code: str, *, retryable: bool = False):
+    def __init__(self, code: str, *, retryable: bool = False, retry_after: int | None = None):
+        self.retry_after = retry_after
         self.code, self.retryable = code, retryable
         super().__init__(code)

@@ -1,5 +1,6 @@
 import logging
 import secrets
+from html import escape
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -9,28 +10,44 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     ErrorEvent,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
 )
 
+from app.bot.layout import (
+    BROWSE,
+    HELP_BUTTON,
+    NEWS,
+    PAGE_SIZE,
+    SCHEDULE,
+    SETTINGS,
+    TOPICS,
+    Row,
+    category_rows,
+    grid,
+    keyboard,
+    render,
+)
 from app.services.user_preferences import UserPreferences, parse_times, validate_zone
 
 DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 MENU = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text=a), KeyboardButton(text=b)]
-        for a, b in [
-            ("Получить новости", "Новости по категориям"),
-            ("Мои категории", "Расписание"),
-            ("Настройки", "Помощь"),
-        ]
+        for a, b in [(NEWS, BROWSE), (TOPICS, SCHEDULE), (SETTINGS, HELP_BUTTON)]
     ],
     resize_keyboard=True,
+    input_field_placeholder="Новости, темы или расписание",
 )
-HELP = "Выберите действие в меню. /news — новости, /categories — категории, /schedule — расписание, /settings — параметры, /cancel — отмена. В подборке доступны оригиналы и кнопки перелистывания."
+HELP = (
+    "📰 Моя лента · /news\nСвежие новости по вашим подпискам.\n\n"
+    "🔎 По темам · /topics\nОткрыть одну тему без изменения подписок.\n\n"
+    "✨ Мои темы · /categories\nВыбрать, что попадет в ленту.\n\n"
+    "🕒 Расписание · /schedule\nНастроить дни и время доставки.\n\n"
+    "⚙️ Настройки · /settings\nПроверить подписки или поставить рассылку на паузу.\n\n"
+    "/cancel · Выйти без сохранения"
+)
 
 
 class Wizard(StatesGroup):
@@ -43,93 +60,106 @@ class Wizard(StatesGroup):
 
 
 async def screen(
-    message: Message, state: FSMContext, step: State, text: str, buttons: list[tuple[str, str]]
+    message: Message, state: FSMContext, step: State, text: str, rows: list[Row]
 ) -> None:
-    token = secrets.token_hex(4)
-    await state.set_state(step)
-    await state.update_data(token=token)
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=label[:64], callback_data=f"u:{token}:{action}")]
-            for label, action in buttons + [("Отмена", "cancel")]
-        ]
+    data = await state.get_data()
+    edit = data.get("message_id") == message.message_id
+    # Keep the token for rapid taps within a step. Invalidate it on transitions.
+    token = (
+        data["token"] if edit and await state.get_state() == step.state else secrets.token_hex(4)
     )
-    sent = await message.answer(text, reply_markup=keyboard)
-    await state.update_data(message_id=sent.message_id)
+    rows.append([("Закрыть" if step == Wizard.settings else "Отмена", "cancel")])
+    sent = await render(message, text, keyboard(f"u:{token}", rows), edit=edit)
+    await state.set_state(step)
+    await state.update_data(token=token, message_id=sent.message_id)
 
 
 async def categories_screen(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     selected = set(data["selected"])
-    page = data.get("page", 0)
     catalog = data["categories"]
-    buttons = [
-        (("✓ " if identity in selected else "") + name, "cat:" + identity.replace("-", ""))
-        for identity, name in catalog[page * 8 : (page + 1) * 8]
-    ]
-    if page:
-        buttons.append(("Назад", "prev"))
-    if (page + 1) * 8 < len(catalog):
-        buttons.append(("Далее", "next"))
-    buttons.append(("Сохранить выбор", "save"))
-    await screen(
-        message,
-        state,
-        Wizard.categories,
-        "Выберите несколько категорий. Пустой выбор отключает подборки.",
-        buttons,
+    page = data.get("page", 0)
+    rows = category_rows(catalog, page, selected)
+    onboarding = data["mode"] == "onboarding"
+    title = "Что вам интересно?" if onboarding else "Мои темы"
+    text = f"✨ <b>{title}</b>\nВыбрано {len(selected)} из {len(catalog)}"
+    if len(catalog) > PAGE_SIZE:
+        text += f"  ·  Страница {page + 1} из {(len(catalog) + PAGE_SIZE - 1) // PAGE_SIZE}"
+    if catalog:
+        text += "\n\nНажмите на тему, чтобы добавить или убрать ее."
+        rows.append([("Выбрать все", "all"), ("Снять все", "none")])
+    else:
+        text += "\n\nСейчас нет доступных тем. Загляните позже."
+    if not selected:
+        text += "\nБез тем подборки не приходят."
+    save = (
+        "К расписанию →"
+        if onboarding
+        else ("Сохранить выбор" if selected else "Отключить подборки")
     )
+    rows.append([(save, "save")])
+    await screen(message, state, Wizard.categories, text, rows)
 
 
 async def zone_screen(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
+    cities = [
+        ("Москва", "Europe/Moscow"),
+        ("Калининград", "Europe/Kaliningrad"),
+        ("Екатеринбург", "Asia/Yekaterinburg"),
+        ("Владивосток", "Asia/Vladivostok"),
+    ]
+    rows = [[("Оставить текущий пояс", "zone:" + data["zone"])]]
+    rows.extend(grid([(name, "zone:" + zone) for name, zone in cities]))
     await screen(
         message,
         state,
         Wizard.zone,
-        f"Часовой пояс: {data['zone']}. Выберите кнопку или введите IANA-зону, например Asia/Novosibirsk.",
-        [("Оставить текущий", "zone:" + data["zone"])]
-        + [
-            (zone, "zone:" + zone)
-            for zone in [
-                "Europe/Moscow",
-                "Europe/Kaliningrad",
-                "Asia/Yekaterinburg",
-                "Asia/Vladivostok",
-            ]
-        ],
+        f"🌍 <b>Часовой пояс</b>  ·  1/3\nСейчас: {escape(data['zone'])}\n\n"
+        "Выберите город или отправьте свой пояс, например <code>Asia/Novosibirsk</code>.",
+        rows,
     )
 
 
 async def days_screen(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
+    rows = grid(
+        [
+            (("✓ " if data["days"] & (1 << day) else "") + label, f"day:{day}")
+            for day, label in enumerate(DAYS)
+        ],
+        4,
+    )
+    rows.extend(
+        [[("По будням", "weekdays"), ("Ежедневно", "daily")], [("К выбору времени →", "save")]]
+    )
     await screen(
         message,
         state,
         Wizard.days,
-        "Выберите дни рассылки:",
-        [
-            (("✓ " if data["days"] & (1 << day) else "") + label, f"day:{day}")
-            for day, label in enumerate(DAYS)
-        ]
-        + [("Ежедневно", "daily"), ("Продолжить", "save")],
+        "📅 <b>Дни рассылки</b>  ·  2/3\nОтметьте дни, когда хотите получать новости.",
+        rows,
     )
 
 
 async def times_screen(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
+    times = data["times"]
+    rows = grid(
+        [
+            (("✓ " if value in times else "") + value, "time:" + value)
+            for value in sorted(set(times) | {"09:00", "13:00", "18:00", "21:00"})
+        ]
+    )
+    rows.append([("Сохранить расписание", "save")])
     await screen(
         message,
         state,
         Wizard.times,
-        "Выбранное время: "
-        + (", ".join(data["times"]) or "нет")
-        + ". Выберите несколько кнопок или введите до 8 времён через запятую, например 09:00, 18:30.",
-        [
-            (("✓ " if value in data["times"] else "") + value, "time:" + value)
-            for value in ["09:00", "13:00", "18:00", "21:00"]
-        ]
-        + [("Сохранить расписание", "save")],
+        f"🕒 <b>Время доставки</b>  ·  3/3\n{escape(data['zone'])}\n"
+        f"Выбрано: {', '.join(times) or 'пока ничего'}\n\n"
+        "Нажмите на время или отправьте свой список до 8 значений, например <code>09:00, 18:30</code>.",
+        rows,
     )
 
 
@@ -157,9 +187,9 @@ def build_router() -> Router:
         profile = await preferences.get(message.from_user.id)
         await state.clear()
         await message.answer(
-            "Добро пожаловать! Настроим вашу подборку."
+            "📰 HSE News Collector\n\nВыберите темы и время доставки. Читать новости можно и вручную через /news."
             if not profile["complete"]
-            else "С возвращением! Ваши настройки сохранены.",
+            else "📰 С возвращением!\n\nОткройте «Моя лента» для всех подписок или «По темам» для одной рубрики.",
             reply_markup=MENU,
         )
         if not profile["complete"]:
@@ -174,12 +204,12 @@ def build_router() -> Router:
         )
 
     @router.message(Command("categories"))
-    @router.message(F.text == "Мои категории")
+    @router.message(F.text.in_({"Мои категории", TOPICS}))
     async def categories(message: Message, state: FSMContext, preferences: UserPreferences):
         await begin(message, state, preferences, "categories")
 
     @router.message(Command("schedule"))
-    @router.message(F.text == "Расписание")
+    @router.message(F.text.in_({"Расписание", SCHEDULE}))
     async def schedule(message: Message, state: FSMContext, preferences: UserPreferences):
         profile = await preferences.get(message.from_user.id)
         lines = [
@@ -197,31 +227,35 @@ def build_router() -> Router:
             name for identity, name in profile["categories"] if identity in profile["selected"]
         ]
         lines = [
-            f"{row['time']} ({row['zone']}; {','.join(label for i, label in enumerate(DAYS) if row['days'] & (1 << i))})"
+            f"{row['time']} · {', '.join(label for i, label in enumerate(DAYS) if row['days'] & (1 << i))}"
             for row in profile["schedule"]
         ]
-        await state.clear()
         await screen(
             message,
             state,
             Wizard.settings,
-            f"Категории: {', '.join(selected) or 'не выбраны'}\nЧасовой пояс: {profile['zone']}\nРасписание: {'; '.join(lines) or 'не задано'}\nАвторассылка: {'включена' if profile['enabled'] else 'выключена'}",
+            f"⚙️ <b>Настройки</b>\n\n<b>Темы</b>\n{escape(', '.join(selected)[:1000]) or 'Не выбраны'}\n\n"
+            f"<b>Рассылка {'включена' if profile['enabled'] else 'выключена'}</b>\n"
+            f"{escape(profile['zone'])}\n" + (escape("\n".join(lines)) or "Расписание не задано"),
             [
-                (
-                    "Выключить рассылку" if profile["enabled"] else "Включить рассылку",
-                    "enable:0" if profile["enabled"] else "enable:1",
-                ),
-                ("Удалить профиль", "delete"),
+                [
+                    (
+                        "Выключить рассылку" if profile["enabled"] else "Включить рассылку",
+                        "enable:0" if profile["enabled"] else "enable:1",
+                    )
+                ],
+                [("Удалить профиль", "delete")],
             ],
         )
 
     @router.message(Command("settings"))
-    @router.message(F.text == "Настройки")
+    @router.message(F.text.in_({"Настройки", SETTINGS}))
     async def settings(message: Message, state: FSMContext, preferences: UserPreferences):
+        await state.clear()
         await show_settings(message, state, preferences, message.from_user.id)
 
     @router.message(Command("help"))
-    @router.message(F.text == "Помощь")
+    @router.message(F.text.in_({"Помощь", HELP_BUTTON}))
     async def help_message(message: Message):
         await message.answer(HELP, reply_markup=MENU)
 
@@ -236,14 +270,16 @@ def build_router() -> Router:
             complete=data["mode"] == "onboarding",
         )
         await state.clear()
-        await message.answer(
-            "Настройки сохранены. Время: "
+        await render(
+            message,
+            "✅ <b>Расписание сохранено</b>\nВремя: "
             + ", ".join(data["times"])
             + " ("
-            + data["zone"]
-            + "). Дни: "
-            + ", ".join(label for i, label in enumerate(DAYS) if data["days"] & (1 << i)),
-            reply_markup=MENU,
+            + escape(data["zone"])
+            + ")\nДни: "
+            + ", ".join(label for i, label in enumerate(DAYS) if data["days"] & (1 << i))
+            + "\n\n/news · Открыть ленту",
+            edit=True,
         )
 
     @router.callback_query()
@@ -265,7 +301,12 @@ def build_router() -> Router:
         action, step = parts[2], await state.get_state()
         message = query.message
         if action == "cancel":
-            await cancel(message, state)
+            await state.clear()
+            await render(
+                message,
+                "Настройки закрыты." if step == Wizard.settings.state else "Изменения отменены.",
+                edit=True,
+            )
         elif step == Wizard.categories.state:
             selected = set(data["selected"])
             if action.startswith("cat:"):
@@ -281,9 +322,19 @@ def build_router() -> Router:
                     return
                 selected.symmetric_difference_update({identity})
                 await state.update_data(selected=sorted(selected))
+            elif action in {"all", "none"}:
+                await state.update_data(
+                    selected=[key for key, _ in data["categories"]] if action == "all" else []
+                )
             elif action in {"next", "prev"}:
                 await state.update_data(
-                    page=max(0, data.get("page", 0) + (1 if action == "next" else -1))
+                    page=max(
+                        0,
+                        min(
+                            (len(data["categories"]) - 1) // PAGE_SIZE,
+                            data.get("page", 0) + (1 if action == "next" else -1),
+                        ),
+                    )
                 )
             elif action == "save":
                 if data["mode"] == "onboarding":
@@ -291,7 +342,18 @@ def build_router() -> Router:
                 else:
                     await preferences.save(query.from_user.id, categories=list(selected))
                     await state.clear()
-                    await message.answer("Категории сохранены.", reply_markup=MENU)
+                    names = [name for key, name in data["categories"] if key in selected]
+                    await render(
+                        message,
+                        (
+                            "✅ <b>Темы сохранены</b>\n"
+                            + escape(", ".join(names)[:650])
+                            + "\n\n/news · Открыть ленту"
+                        )
+                        if names
+                        else "Подборки отключены. Выбрать темы снова: /categories",
+                        edit=True,
+                    )
                 return
             await categories_screen(message, state)
         elif step == Wizard.zone.state and action.startswith("zone:"):
@@ -301,6 +363,8 @@ def build_router() -> Router:
             days = data["days"]
             if action.startswith("day:") and action[4:] in [str(i) for i in range(7)]:
                 days ^= 1 << int(action[4:])
+            elif action == "weekdays":
+                days = 31
             elif action == "daily":
                 days = 127
             elif action == "save":
@@ -317,6 +381,11 @@ def build_router() -> Router:
             elif action.startswith("time:"):
                 times = set(data["times"])
                 times.symmetric_difference_update({action[5:]})
+                if len(times) > 8:
+                    await message.answer(
+                        "Можно выбрать до 8 отправок. Снимите отметку с лишнего времени."
+                    )
+                    return
                 await state.update_data(times=sorted(times))
                 await times_screen(message, state)
         elif step == Wizard.settings.state:
@@ -329,7 +398,7 @@ def build_router() -> Router:
                     state,
                     Wizard.delete,
                     "Удалить профиль и все его настройки? Действие необратимо.",
-                    [("Подтвердить удаление", "confirm")],
+                    [[("Подтвердить удаление", "confirm")]],
                 )
         elif step == Wizard.delete.state and action == "confirm":
             await preferences.delete(query.from_user.id)

@@ -2,7 +2,7 @@ import pytest
 
 from app.ai.contracts import AIError
 from app.services.normalizer import NewsNormalizer
-from app.services.processor_rules import validate_summary
+from app.services.processor_rules import short_excerpt, validate_summary
 
 
 def test_removes_technical_markup():
@@ -30,3 +30,8 @@ def test_grounded_summary():
 def test_invalid_summary(summary):
     with pytest.raises(AIError):
         validate_summary(summary, "В Москве открыли парк. Посетители пришли утром.", 200)
+
+
+def test_direct_excerpt_only_for_short_russian_source():
+    for value in ("", "Hello world.", "Первая. Вторая.", "Ссылка https://example.com", "я" * 101):
+        assert short_excerpt(value, 100) is None

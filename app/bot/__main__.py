@@ -24,7 +24,7 @@ async def log_action(handler, event, data):
         parts = (event.data or "").split(":", 3)
         action = parts[2] if len(parts) >= 3 else ""
         if action in {
-            "page", "sources", "category", "categories", "cat", "next", "prev",
+            "page", "sources", "category", "categories", "cat", "next", "prev", "topics", "all", "none", "weekdays",
             "cancel", "save", "zone", "day", "daily", "time", "enable", "delete", "confirm",
         }:
             name = f"button:{action}"
@@ -67,8 +67,9 @@ async def main() -> None:
                 BotCommand(command=cmd, description=label)
                 for cmd, label in [
                     ("start", "Начать"),
-                    ("news", "Получить новости"),
-                    ("categories", "Категории"),
+                    ("news", "Моя лента"),
+                    ("topics", "Читать по темам"),
+                    ("categories", "Изменить подписки"),
                     ("schedule", "Расписание"),
                     ("settings", "Настройки"),
                     ("help", "Помощь"),

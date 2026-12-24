@@ -22,10 +22,12 @@ from app.schemas.articles import NewsArticle as ArticleSchema
 from app.schemas.articles import RawArticle
 from app.services.collector_service import advisory_key
 from app.services.normalizer import NewsNormalizer
-from app.services.processor_rules import ProcessorOptions, validate_summary, words
+from app.services.processor_rules import ProcessorOptions, short_excerpt, validate_summary, words
 
 logger = logging.getLogger(__name__)
 GROUP_LOCK = 813946
+LOCAL_LIMITS = ("usage_limit", "concurrency_limit")
+DEFERRED = (*LOCAL_LIMITS, "http_429", "provider_cooldown")
 
 
 class NewsProcessor:
@@ -56,9 +58,15 @@ class NewsProcessor:
                 insert(ArticleProcessing)
                 .from_select(
                     ["article_id", "id"],
-                    select(NewsArticle.id, NewsArticle.id).where(
-                        NewsArticle.status == ArticleStatus.new
-                    ),
+                    # Cleanup can delete expired articles concurrently with this insert.
+                    select(NewsArticle.id, NewsArticle.id)
+                    .where(
+                        NewsArticle.status == ArticleStatus.new,
+                        ~select(ArticleProcessing.id)
+                        .where(ArticleProcessing.article_id == NewsArticle.id)
+                        .exists(),
+                    )
+                    .with_for_update(read=True, key_share=True, skip_locked=True),
                 )
                 .on_conflict_do_nothing(index_elements=["article_id"])
             )
@@ -66,8 +74,15 @@ class NewsProcessor:
             ids = list(
                 await s.scalars(
                     select(ArticleProcessing.article_id)
+                    .join(NewsArticle, NewsArticle.id == ArticleProcessing.article_id)
                     .where(
-                        ArticleProcessing.attempts < opt.max_attempts,
+                        NewsArticle.status == ArticleStatus.new,
+                        or_(
+                            ArticleProcessing.attempts < opt.max_attempts,
+                            # Legacy jobs lost attempts before a request even left the process.
+                            (ArticleProcessing.state == "failed")
+                            & ArticleProcessing.error_code.in_(LOCAL_LIMITS),
+                        ),
                         or_(
                             (ArticleProcessing.state.in_(["queued", "failed"]))
                             & (ArticleProcessing.next_attempt_at <= now),
@@ -75,13 +90,20 @@ class NewsProcessor:
                             & (ArticleProcessing.lease_until <= now),
                         ),
                     )
-                    .order_by(ArticleProcessing.next_attempt_at, ArticleProcessing.article_id)
+                    .order_by(
+                        func.coalesce(NewsArticle.published_at, NewsArticle.collected_at).desc(),
+                        ArticleProcessing.next_attempt_at,
+                        ArticleProcessing.article_id,
+                    )
                     .limit(opt.batch_size)
                 )
             )
         count = 0
         for identity in ids:
-            count += await self.process(identity)
+            outcome = await self._process(identity)
+            if outcome is None:
+                break
+            count += outcome
         return count
 
     async def retry(self, identity: uuid.UUID, *, force: bool = False) -> bool:
@@ -129,6 +151,10 @@ class NewsProcessor:
             return True
 
     async def process(self, identity: uuid.UUID) -> bool:
+        return bool(await self._process(identity))
+
+    async def _process(self, identity: uuid.UUID) -> bool | None:
+        """None signals a shared limit: stop the batch without touching other jobs."""
         opt = await self.options()
         # Dedicated connection retains the session advisory lock across commits.
         async with self.sessions.kw["bind"].connect() as conn, self.sessions(bind=conn) as s:
@@ -136,7 +162,11 @@ class NewsProcessor:
             if not await s.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": key}):
                 return False
             try:
-                article = await s.get(NewsArticle, identity)
+                article = await s.scalar(
+                    select(NewsArticle)
+                    .where(NewsArticle.id == identity)
+                    .with_for_update(read=True, key_share=True, skip_locked=True)
+                )
                 if article is None or article.status != ArticleStatus.new:
                     return False
                 await s.execute(
@@ -150,10 +180,13 @@ class NewsProcessor:
                     .with_for_update()
                 )
                 now = datetime.now(UTC)
+                if job.state == "failed" and job.error_code in LOCAL_LIMITS:
+                    # Restore only the last, provably unspent attempt.
+                    job.attempts = max(0, job.attempts - 1)
                 if (
                     job.state in {"success", "rejected"}
                     or job.attempts >= opt.max_attempts
-                    or (job.state == "failed" and job.next_attempt_at > now)
+                    or (job.state in {"queued", "failed"} and job.next_attempt_at > now)
                 ):
                     return False
                 job.state, job.attempts, job.lease_until = (
@@ -213,15 +246,17 @@ class NewsProcessor:
                     codes = set(classification.categories)
                     if not codes or not codes <= catalog.keys():
                         raise AIError("invalid_categories")
-                    summary_request = request.model_copy(
-                        update={
-                            "topic": f"Выбери 2–4 предложения исходного текста на русском, без перефразирования и добавлений. Общий лимит {opt.summary_max_chars} символов."
-                        }
-                    )
-                    summary = await self.ai.generate(Task.summary, summary_request)
-                    clean_summary = validate_summary(
-                        summary.summary, original, opt.summary_max_chars
-                    )
+                    clean_summary = short_excerpt(original, opt.summary_max_chars)
+                    if clean_summary is None:
+                        summary_request = request.model_copy(
+                            update={
+                                "topic": f"Выбери 2–4 предложения исходного текста на русском, без перефразирования и добавлений. Общий лимит {opt.summary_max_chars} символов."
+                            }
+                        )
+                        summary = await self.ai.generate(Task.summary, summary_request)
+                        clean_summary = validate_summary(
+                            summary.summary, original, opt.summary_max_chars
+                        )
                     # Serialize candidate inspection and grouping to avoid split event groups.
                     await s.execute(text("SELECT pg_advisory_lock(:k)"), {"k": GROUP_LOCK})
                     try:
@@ -268,6 +303,16 @@ class NewsProcessor:
                     job = await s.scalar(
                         select(ArticleProcessing).where(ArticleProcessing.article_id == identity)
                     )
+                    if job is None:  # Retention cleanup ran during the provider request.
+                        return False
+                    if isinstance(exc, AIError) and exc.code in DEFERRED:
+                        job.state, job.error_code, job.lease_until = "queued", exc.code, None
+                        job.attempts -= 1
+                        delay = exc.retry_after or 60
+                        job.next_attempt_at = datetime.now(UTC) + timedelta(seconds=delay)
+                        await s.commit()
+                        logger.info("AI batch paused reason=%s delay_s=%s", exc.code, delay)
+                        return None
                     job.state = "rejected" if isinstance(exc, ValueError) else "failed"
                     job.error_code = (
                         exc.code

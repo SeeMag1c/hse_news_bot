@@ -26,6 +26,7 @@ async def test_address_pinning():
 
 async def test_redirect_is_never_followed():
     store = AsyncMock()
+    store.finish.return_value = None
     store.load.return_value = Connection(
         "https://example.com/v1", "test", "mock-key", "Промпт", Options(retries=0)
     )

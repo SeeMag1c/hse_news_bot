@@ -1,1 +1,29 @@
-{% extends 'base.html' %}{% block content %}<h1 class="h3">Журналы</h1><nav class="d-flex flex-wrap gap-3 mb-3">{% for value,label in [('tasks','Задачи'),('collection','Ошибки сбора'),('processing','Ошибки обработки'),('ai','Ошибки ИИ'),('delivery','Ошибки доставки'),('audit','Действия администратора')] %}<a href="?kind={{ value }}">{{ label }}</a>{% endfor %}</nav><div class="table-responsive"><table class="table"><thead><tr><th>Время UTC</th><th>Операция / результат</th><th>Диагностика</th></tr></thead><tbody>{% for item in items %}<tr><td>{{ item.created_at }}</td><td>{% if kind=='audit' %}{{ item.action }} · {{ item.admin_id or 'Администратор удалён' }}{% elif kind=='tasks' %}{{ item.task_type }} · {{ item.status }}{% elif kind=='processing' %}{{ item.state }}{% elif kind=='ai' %}{{ item.task }} · {{ item.status }}{% else %}{{ item.status.value if kind=='collection' else item.status }}{% endif %}</td><td>{% if kind=='ai' %}{{ item.duration_ms or 0 }} мс · токены {{ item.total_tokens if item.total_tokens is not none else 'не указаны' }}{% elif kind=='collection' %}{{ item.error_message or '' }}{% elif kind=='audit' %}{{ item.target_id or '' }}{% else %}{{ item.error_code or '' }}{% endif %}</td></tr>{% else %}<tr><td colspan="3">Записей нет.</td></tr>{% endfor %}</tbody></table></div>{% if page %}<a href="?kind={{ kind }}&page={{ page-1 }}">Назад</a>{% endif %}{% if more %}<a href="?kind={{ kind }}&page={{ page+1 }}">Далее</a>{% endif %}{% endblock %}
+{% extends 'base.html' %}{% block content %}<h1 class="h3">Журналы</h1><nav class="d-flex flex-wrap gap-3 mb-3">{% for value,label in [('tasks','Задачи'),('collection','Ошибки сбора'),('processing','Ошибки обработки'),('ai_all','Все запросы ИИ'),('ai','Ошибки ИИ'),('delivery','Ошибки доставки'),('audit','Действия администратора')] %}<a href="?kind={{ value }}">{{ label }}</a>{% endfor %}</nav><div class="table-responsive"><table class="table"><thead><tr><th>Время UTC</th><th>Операция / результат</th><th>Диагностика</th></tr></thead><tbody>{% for item in items %}<tr><td>{{ item.created_at }}</td><td>{% if kind=='audit' %}{{ item.action }} · {{ item.admin_id or 'Администратор удалён' }}{% elif kind=='tasks' %}{{ item.task_type }} · {{ item.status }}{% elif kind=='processing' %}{{ item.state }}{% elif kind in ('ai','ai_all') %}{{ item.task }} · {{ item.status }}<br><small>{{ item.model }}</small>{% else %}{{ item.status.value if kind=='collection' else item.status }}{% endif %}</td><td>{% if kind in ('ai','ai_all') %}{{ item.duration_ms or 0 }} мс · вход {{ item.prompt_tokens if item.prompt_tokens is not none else '?' }} · выход {{ item.completion_tokens if item.completion_tokens is not none else '?' }} · всего {{ item.total_tokens if item.total_tokens is not none else '?' }} токенов
+{% set reasons = {
+'http_429':'Провайдер ограничил запросы',
+'invalid_envelope':'Неверная структура ответа API',
+'provider_error':'API вернул ошибку внутри ответа',
+'empty_choices':'API не вернул варианты ответа',
+'empty_content':'Модель вернула пустой текст',
+'invalid_content_type':'Вместо текста получен другой тип данных',
+'content_filtered':'Провайдер отфильтровал ответ',
+'model_refusal':'Модель отказалась отвечать',
+'invalid_json':'Текст ответа не является JSON',
+'schema_mismatch':'Поля JSON не соответствуют схеме',
+'output_truncated':'Ответ обрезан по лимиту токенов',
+'unknown_category':'Код категории отсутствует в справочнике'
+} %}
+{% if item.status in reasons %}<br>{{ reasons[item.status] }}{% endif %}
+{% set d = item.diagnostics or {} %}
+{% if d.signals %}
+{% set labels = {'tokens_per_minute':'токены в минуту','requests_per_minute':'запросы в минуту','requests_per_second':'запросы в секунду','daily':'суточный лимит','concurrency':'одновременные запросы','billing':'оплата или баланс','quota':'квота','capacity':'нагрузка на модель','rate_limit':'частота запросов','unspecified':'точная причина не указана или не распознана'} %}
+<br>Признаки в ответе: {% for code in d.signals.split(', ') %}{{ labels.get(code, code) }}{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}
+{% if d.delay_s %}<br>Пауза {{ d.delay_s }} с. Retry-After: {{ 'получен' if d.retry_header=='present' else 'отсутствует' }}{% endif %}
+{% if d.validation %}<br>Проверка JSON: {{ d.validation }}{% if d.field %} · поле {{ d.field }}{% endif %}{% endif %}
+{% if d.finish %}<br>Завершение: {{ d.finish }}{% endif %}
+{% if d %}<details><summary>Детали запроса</summary>
+<small>Запись {{ item.id }}</small>
+{% for key,value in d.items() %}<div><code>{{ key }}</code> {{ value }}</div>{% endfor %}
+</details>{% endif %}
+{% elif kind=='collection' %}{{ item.error_message or '' }}{% elif kind=='audit' %}{{ item.target_id or '' }}{% else %}{{ item.error_code or '' }}{% endif %}</td></tr>{% else %}<tr><td colspan="3">Записей нет.</td></tr>{% endfor %}</tbody></table></div>{% if page %}<a href="?kind={{ kind }}&page={{ page-1 }}">Назад</a>{% endif %}{% if more %}<a href="?kind={{ kind }}&page={{ page+1 }}">Далее</a>{% endif %}{% endblock %}

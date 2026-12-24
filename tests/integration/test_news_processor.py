@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -207,3 +208,59 @@ async def test_rss_to_ready_with_real_ai_client(pg_sessions, monkeypatch):
             )
             == 1
         )
+
+
+@pytest.mark.parametrize(
+    "code", ["usage_limit", "http_429", "concurrency_limit", "provider_cooldown"]
+)
+async def test_pause_queue_without_spending_attempts(pg_sessions, code):
+    async with pg_sessions.begin() as s:
+        source = await setup(s)
+        older = await article(s, source, "a")
+        newest = await article(s, source, "b")
+        (await s.get(NewsArticle, older)).collected_at = datetime.now(UTC) - timedelta(hours=1)
+        s.add(
+            ArticleProcessing(
+                article_id=newest, state="failed", attempts=5, error_code="usage_limit"
+            )
+        )
+    client = ai()
+    client.generate.side_effect = AIError(code, retry_after=150)
+    processor = NewsProcessor(pg_sessions, client)
+    assert await processor.run_batch() == 0
+    assert client.generate.await_count == 1
+    async with pg_sessions() as s:
+        jobs = {x.article_id: x for x in await s.scalars(select(ArticleProcessing))}
+        assert jobs[older].attempts == 0 and jobs[older].error_code is None
+        job = jobs[newest]
+        assert job.state == "queued" and job.attempts == 4 and job.error_code == code
+        assert job.next_attempt_at > datetime.now(UTC) + timedelta(seconds=140)
+    assert not await processor.process(newest)
+    assert client.generate.await_count == 1
+
+
+async def test_single_sentence_uses_source_without_summary_call(pg_sessions):
+    original = "В Москве открылся новый музей науки."
+    async with pg_sessions.begin() as s:
+        source = await setup(s)
+        identity = await article(s, source, "s")
+        (await s.get(NewsArticle, identity)).content = original
+    client = ai()
+    assert await NewsProcessor(pg_sessions, client).process(identity)
+    assert [call.args[0] for call in client.generate.call_args_list] == [Task.classification]
+    async with pg_sessions() as s:
+        assert (await s.get(NewsArticle, identity)).summary == original
+
+
+async def test_batch_skips_concurrent_cleanup(pg_sessions):
+    async with pg_sessions.begin() as s:
+        source = await setup(s)
+        expired = await article(s, source, "a")
+        fresh = await article(s, source, "b")
+    async with pg_sessions.begin() as cleanup:
+        await cleanup.delete(await cleanup.get(NewsArticle, expired))
+        await cleanup.flush()
+        async with asyncio.timeout(5):
+            assert await NewsProcessor(pg_sessions, ai()).run_batch() == 1
+    async with pg_sessions() as s:
+        assert list(await s.scalars(select(ArticleProcessing.article_id))) == [fresh]

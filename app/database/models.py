@@ -352,6 +352,7 @@ class AIRequest(Entity, Base):
     prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
     total_tokens: Mapped[int | None] = mapped_column(Integer)
+    diagnostics: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class ArticleProcessing(Entity, Base):
